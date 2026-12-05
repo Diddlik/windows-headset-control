@@ -1728,6 +1728,7 @@ dependencies = [
  "anyhow",
  "clap",
  "headset-device",
+ "headset-driver",
  "headset-protocol",
  "insta",
  "serde_json",
@@ -1749,6 +1750,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "headset-driver"
+version = "0.2.0-alpha.6"
+dependencies = [
+ "headset-device",
+ "headset-protocol",
+ "tracing",
+]
+
+[[package]]
 name = "headset-protocol"
 version = "0.2.0-alpha.6"
 dependencies = [
@@ -1761,6 +1771,7 @@ name = "headset-tray"
 version = "0.2.0-alpha.6"
 dependencies = [
  "headset-device",
+ "headset-driver",
  "headset-protocol",
  "serde",
  "serde_json",

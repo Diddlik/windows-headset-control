@@ -63,6 +63,15 @@ pub fn open(owner: isize, state: &HeadsetState) {
     });
 }
 
+/// An extra's segments as `(value, label)`, in the order the window and the
+/// panel draw them.
+pub(super) fn extra_choices(e: &headset_driver::Extra) -> Vec<(u8, &'static str)> {
+    match e.kind {
+        headset_driver::ExtraKind::Toggle => vec![(0, "Off"), (1, "On")],
+        headset_driver::ExtraKind::Choice(c) => c.to_vec(),
+    }
+}
+
 /// Pushes new state into the window, if it exists.
 pub fn update(state: &HeadsetState) {
     WINDOW.with(|cell| {
@@ -91,6 +100,8 @@ fn wire(w: &MainWindow, owner: isize) {
     });
     w.on_set_wheel(move |i| post(owner, at(ID_WHEEL_BASE, i, 3)));
     w.on_toggle(move |i| post(owner, at(ID_TOGGLE_BASE, i, 5)));
+    w.on_choose_device(move |i| post(owner, at(ID_DEVICE_BASE, i, 9)));
+    w.on_set_extra(move |i, c| post(owner, ID_EXTRA_BASE + at(0, i, 9) * 20 + at(0, c, 19)));
     w.on_set_appearance(move |i| post(owner, at(ID_APPEARANCE_BASE, i, 2)));
     w.on_choose_output(move |slot, i| {
         post(owner, ID_OUTPUT_BASE + at(0, slot, 2) * 100 + at(0, i, 99));
@@ -160,7 +171,7 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     w.set_dot(color(dot));
     w.set_status_text(status.into());
 
-    let charging = s.charging == Some(true) && s.pc_variant();
+    let charging = s.charging == Some(true) && s.caps.charging;
     w.set_battery_caption(if charging { "CHARGING" } else { "BATTERY" }.into());
     let pct = s.battery.filter(|_| live);
     w.set_battery_text(
@@ -193,10 +204,12 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
         }
     };
     w.set_conn_short(short.into());
-    let model = if s.pc_variant() {
-        "PC model"
-    } else {
-        "PS model"
+    // The V3 Pro comes in a PC and a PlayStation variant; nothing else here
+    // has a variant worth naming.
+    let model = match s.product_id {
+        Some(headset_device::V3_PRO_PS_DONGLE) => "PS model",
+        Some(headset_device::V3_PRO_PC_DONGLE | headset_device::V3_PRO_WIRED) => "PC model",
+        _ => "",
     };
     w.set_conn_sub(if live {
         let link = if s.link_type() == "USB CABLE" {
@@ -204,7 +217,11 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
         } else {
             "2.4 GHz"
         };
-        format!("{model} · {link}").into()
+        if model.is_empty() {
+            link.into()
+        } else {
+            format!("{model} · {link}").into()
+        }
     } else {
         model.into()
     });
@@ -222,9 +239,6 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     w.set_mix_text(
         layout::format_value(SliderParam::GameChat, s.game_chat.filter(|_| live)).into(),
     );
-    w.set_side_text(
-        layout::format_value(SliderParam::Sidetone, s.sidetone.filter(|_| live)).into(),
-    );
     w.set_noise_text(layout::format_noise(s.noise.filter(|_| live)).into());
     w.set_eq_text(layout::format_eq(s.eq.filter(|_| live)).into());
 
@@ -239,13 +253,97 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
 
     // Only through the dongle the values were captured on, and only while the
     // headset says which one it holds.
-    let dongle = s.product_id == Some(crate::state::PC_DONGLE);
+    let dongle = s.caps.wheel.is_some();
     w.set_wheel_available(dongle);
     let wheel = s
         .wheel
         .filter(|_| live && dongle)
         .and_then(|v| WHEEL_FUNCTIONS.iter().position(|(x, _)| *x == v));
     w.set_wheel_active(wheel.map_or(-1, |i| i as i32));
+
+    // What the headset has; the rest is left out.
+    let caps = &s.caps;
+    w.set_has_mix(caps.game_chat.is_some());
+    w.set_has_side(caps.sidetone.is_some());
+    w.set_has_noise(caps.noise.is_some());
+    w.set_has_eq(caps.eq.is_some());
+    let side_text = if s.sidetone_sent && s.sidetone.is_some() {
+        format!(
+            "{} (sent)",
+            layout::format_value(SliderParam::Sidetone, s.sidetone.filter(|_| live))
+        )
+    } else {
+        layout::format_value(SliderParam::Sidetone, s.sidetone.filter(|_| live))
+    };
+    w.set_side_text(side_text.clone().into());
+    let mut rows = Vec::new();
+    let mut row = |label: &str, value: String, page: i32| {
+        rows.push(OverviewRow {
+            label: label.into(),
+            value: value.into(),
+            page,
+        })
+    };
+    if caps.game_chat.is_some() {
+        row(
+            "Game / Chat mix",
+            layout::format_value(SliderParam::GameChat, s.game_chat.filter(|_| live)),
+            1,
+        );
+    }
+    if caps.sidetone.is_some() {
+        row("Sidetone", side_text, 1);
+    }
+    if caps.noise.is_some() {
+        row(
+            "Noise control",
+            layout::format_noise(s.noise.filter(|_| live)),
+            1,
+        );
+    }
+    if caps.eq.is_some() {
+        row("Equalizer", layout::format_eq(s.eq.filter(|_| live)), 2);
+    }
+    for (i, e) in caps.extras.iter().enumerate() {
+        let v = s.extras.get(i).copied().flatten().filter(|_| live);
+        row(
+            e.title,
+            v.and_then(|v| e.label(v)).unwrap_or("--").to_string(),
+            4,
+        );
+    }
+    w.set_overview_rows(list(rows));
+    w.set_extras(list(
+        caps.extras
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let choices = extra_choices(e);
+                let v = s.extras.get(i).copied().flatten().filter(|_| live);
+                let shown = v.and_then(|v| e.label(v)).unwrap_or("--");
+                ExtraRow {
+                    title: e.title.into(),
+                    desc: e.desc.into(),
+                    items: list(choices.iter().map(|(_, l)| (*l).into()).collect()),
+                    active: v
+                        .and_then(|v| choices.iter().position(|(c, _)| *c == v))
+                        .map_or(-1, |i| i as i32),
+                    value: if e.access == headset_driver::Access::Sent && v.is_some() {
+                        format!("{shown} (sent)").into()
+                    } else {
+                        shown.into()
+                    },
+                }
+            })
+            .collect(),
+    ));
+    w.set_devices(list(s.devices.iter().map(|d| d.name.into()).collect()));
+    w.set_device_active(
+        s.devices
+            .iter()
+            .position(|d| Some(d.key) == s.device_key)
+            .map_or(-1, |i| i as i32),
+    );
 
     // Same order as the tray's `TOGGLES`.
     let switch_on = crate::settings_switch_output();

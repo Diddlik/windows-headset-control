@@ -13,6 +13,7 @@ fn main() -> Result<()> {
 
     let args = cli::Cli::parse();
     let r = Redactor::new(args.include_sensitive);
+    headset_cli::set_preferred_device(args.device.clone());
 
     #[cfg(windows)]
     let backend = headset_device::WindowsHidBackend::new();
@@ -29,6 +30,8 @@ fn main() -> Result<()> {
         cli::Command::Eq(a) => cmd::params::run_eq(&backend, a, args.json)?,
         cli::Command::Param(a) => cmd::params::run_param(&backend, a, args.json)?,
         cli::Command::Watch(a) => cmd::params::run_watch(&backend, a, args.json)?,
+        cli::Command::Status(a) => cmd::status::run_status(&backend, a, args.json)?,
+        cli::Command::Apply(a) => cmd::status::run_apply(&backend, a, args.json)?,
     };
     print!("{out}");
     Ok(())

@@ -31,6 +31,11 @@ pub struct Cli {
     /// Reveal device paths. Output will contain machine-identifying data.
     #[arg(long, global = true)]
     pub include_sensitive: bool,
+
+    /// Which headset to talk to when several supported ones are plugged in:
+    /// a key from `headsetctl status --supported`, e.g. razer-blackshark-v2-pro.
+    #[arg(long, global = true)]
+    pub device: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -53,6 +58,27 @@ pub enum Command {
     Param(ParamArgs),
     /// Print decoded events as the headset pushes them.
     Watch(WatchArgs),
+    /// Everything the connected headset reports, and what it can do. Works on
+    /// every supported headset.
+    Status(StatusArgs),
+    /// Change one setting on any supported headset, by name: sidetone,
+    /// game-chat, wheel, or one of the headset's extras (see `status`).
+    Apply(ApplyArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct StatusArgs {
+    /// List the supported headsets instead, plugged in or not. Opens nothing.
+    #[arg(long)]
+    pub supported: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ApplyArgs {
+    pub name: String,
+
+    #[arg(value_parser = parse_value)]
+    pub value: u8,
 }
 
 /// Accepts `0x21`, `21`, and `0X21`. Always hexadecimal, matching how parameter

@@ -19,6 +19,7 @@ path = "src/lib.rs"
 
 [dependencies]
 headset-device = { path = "../headset-device" }
+headset-driver = { path = "../headset-driver" }
 headset-protocol = { path = "../headset-protocol" }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -79,8 +79,10 @@ is refused rather than written to on the assumption that our framing applies.
   looking at — it will happily rank an unrelated vendor's HID collection above every
   collection belonging to the headset this project actually supports, if that unrelated
   collection happens to declare a wider report.
-- `is_supported_device` / `SUPPORTED_VENDOR_ID` / `SUPPORTED_PRODUCT_IDS` positively
-  identify the devices this project has been tested against (`0x1532` / `0x101B`, `0x0577`, `0x0576`).
+- `is_supported_device` positively identifies the devices this project has a profile for:
+  `crates/headset-device/src/profile.rs` lists them in `PROFILES`, each with its ids, its
+  control collection's shape, its write method and the `docs/` record it stands on. The
+  drivers above them live in `headset-driver`; see `docs/multi-device-design.md`.
 
 **Automatic candidate selection must always be scoped to `is_supported_device`, never to
 shape-based ranking alone.** `headsetctl probe`'s default (no `--candidate`) path applies

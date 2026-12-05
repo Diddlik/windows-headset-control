@@ -3,8 +3,7 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use headset_device::{
     has_unambiguous_winner, is_supported_device, rank_candidates, stable_sort_collections,
-    Candidate, CollectionInfo, DeviceError, HidBackend, OpenMode, SUPPORTED_PRODUCT_IDS,
-    SUPPORTED_VENDOR_ID,
+    Candidate, CollectionInfo, DeviceError, HidBackend, OpenMode, PROFILES,
 };
 use headset_protocol::ControlFrame;
 use serde_json::json;
@@ -75,15 +74,20 @@ pub fn run(
             if scoped.is_empty() {
                 let wanted = match (args.vendor_id, args.product_id) {
                     (None, None) => {
-                        let products = SUPPORTED_PRODUCT_IDS
+                        let supported = PROFILES
                             .iter()
-                            .map(|p| format!("{p:#06x}"))
+                            .map(|p| {
+                                let ids = p
+                                    .product_ids
+                                    .iter()
+                                    .map(|id| format!("{id:#06x}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ");
+                                format!("{} (vendor {:#06x}, product {ids})", p.name, p.vendor_id)
+                            })
                             .collect::<Vec<_>>()
-                            .join(", ");
-                        format!(
-                            "vendor {SUPPORTED_VENDOR_ID:#06x}, product in [{products}] \
-                             (the only device this project supports)"
-                        )
+                            .join("; ");
+                        format!("a supported headset: {supported}")
                     }
                     (v, p) => format!(
                         "vendor {}, product {}",

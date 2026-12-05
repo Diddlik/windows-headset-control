@@ -2,6 +2,21 @@
 // docs/design/redesign/Window.dc.html; colours are set from ui/theme.rs at
 // runtime, so the panel and the window always agree on the palette.
 
+export struct OverviewRow {
+    label: string,
+    value: string,
+    page: int,
+}
+
+// One extra setting of the headset: a toggle or a choice, as segments.
+export struct ExtraRow {
+    title: string,
+    desc: string,
+    items: [string],
+    active: int,
+    value: string,
+}
+
 export global Theme {
     in property <color> bg;
     in property <color> card;
@@ -642,6 +657,10 @@ export component MainWindow inherits Window {
     callback set-eq-preset(int);
     callback set-eq-band(int, int);
     callback set-wheel(int);
+    // Index into `extras`, then into that row's `items`.
+    callback set-extra(int, int);
+    // Index into `devices`.
+    callback choose-device(int);
     // By index: output switch, split, low battery, Synapse, hotkeys, startup.
     callback toggle(int);
     callback set-appearance(int);
@@ -655,6 +674,15 @@ export component MainWindow inherits Window {
     // The curve through the knob centres, in graph pixels (540 x 204).
     in property <string> eq-path;
     in property <bool> wheel-available;
+    // What the headset has. What it lacks is left out, not greyed.
+    in property <bool> has-mix: true;
+    in property <bool> has-side: true;
+    in property <bool> has-noise: true;
+    in property <bool> has-eq: true;
+    in property <[OverviewRow]> overview-rows;
+    in property <[ExtraRow]> extras;
+    in property <[string]> devices;
+    in property <int> device-active: -1;
     in property <int> wheel-active: -1;
     in property <[bool]> toggles: [false, false, false, false, false, false];
     in property <string> switch-problem;
@@ -914,12 +942,7 @@ export component MainWindow inherits Window {
                 Card {
                     VerticalLayout {
                         padding: 1px;
-                        for r[i] in [
-                            { label: "Game / Chat mix", value: root.mix-text, page: 1 },
-                            { label: "Sidetone", value: root.side-text, page: 1 },
-                            { label: "Noise control", value: root.noise-text, page: 1 },
-                            { label: "Equalizer", value: root.eq-text, page: 2 },
-                        ]: Pressable {
+                        for r[i] in root.overview-rows: Pressable {
                             label: r.label + ": " + r.value;
                             height: 48px;
                             background: self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
@@ -969,11 +992,11 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     spacing: 16px;
 
-                    Card {
+                    if root.has-mix || root.has-side: Card {
                         VerticalLayout {
                             padding: 16px;
                             spacing: 18px;
-                            SliderRow {
+                            if root.has-mix: SliderRow {
                                 title: "Game / Chat mix";
                                 hint: "balance between the two audio channels";
                                 value-text: root.mix-text;
@@ -986,7 +1009,7 @@ export component MainWindow inherits Window {
                                     root.set-mix(v);
                                 }
                             }
-                            SliderRow {
+                            if root.has-side: SliderRow {
                                 title: "Sidetone";
                                 hint: "how much of your own voice you hear";
                                 value-text: root.side-text;
@@ -1001,7 +1024,7 @@ export component MainWindow inherits Window {
                         }
                     }
 
-                    Card {
+                    if root.has-noise: Card {
                         VerticalLayout {
                             padding: 16px;
                             spacing: 12px;
@@ -1080,7 +1103,14 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.page == 2: VerticalLayout {
+            if root.page == 2 && !root.has-eq: Text {
+                text: "This headset has no equalizer the app can set.";
+                font-size: 14px;
+                color: Theme.muted;
+                vertical-alignment: top;
+            }
+
+            if root.page == 2 && root.has-eq: VerticalLayout {
                 spacing: 16px;
                 opacity: root.live ? 1 : 0.45;
 
@@ -1259,7 +1289,36 @@ export component MainWindow inherits Window {
 
             if root.page == 4: VerticalLayout {
                 spacing: 16px;
-                Card {
+                alignment: start;
+                if root.devices.length > 1: Card {
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        Text {
+                            text: "Headset in use";
+                            font-size: 14px;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: "More than one supported headset is plugged in. The app talks to one at a time.";
+                            font-size: 12px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Segmented {
+                                width: 420px;
+                                items: root.devices;
+                                active: root.device-active;
+                                picked(i) => {
+                                    root.choose-device(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                if root.wheel-available: Card {
                     opacity: root.wheel-active >= 0 ? 1 : 0.45;
                     VerticalLayout {
                         padding: 16px;
@@ -1270,9 +1329,7 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                         }
                         Text {
-                            text: root.wheel-available
-                                ? "What the wheel on the ear cup adjusts. Stored on the headset."
-                                : "What the wheel on the ear cup adjusts. Only the PC model over its dongle can be read and set.";
+                            text: "What the wheel on the ear cup adjusts. Stored on the headset.";
                             font-size: 12px;
                             color: Theme.muted;
                             wrap: word-wrap;
@@ -1291,8 +1348,47 @@ export component MainWindow inherits Window {
                         }
                     }
                 }
+                for e[i] in root.extras: Card {
+                    opacity: root.live ? 1 : 0.45;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            Text {
+                                text: e.title;
+                                font-size: 14px;
+                                color: Theme.text;
+                            }
+                            Text {
+                                horizontal-alignment: right;
+                                text: e.value;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                        }
+                        Text {
+                            text: e.desc;
+                            font-size: 12px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Segmented {
+                                width: 420px;
+                                items: e.items;
+                                active: e.active;
+                                enabled: root.live;
+                                picked(c) => {
+                                    root.set-extra(i, c);
+                                }
+                            }
+                        }
+                    }
+                }
                 Text {
-                    text: "Room for headset features that are not captured yet: mic level, mic EQ, mic enhancements, low latency mode, auto power-off, dongle LED and audio prompts. Each appears here only once the app can read it from the headset.";
+                    text: "Only settings the app can read from this headset, or was seen setting, appear here.";
                     font-size: 12px;
                     color: Theme.muted;
                     wrap: word-wrap;

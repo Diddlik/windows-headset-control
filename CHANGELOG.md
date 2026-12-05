@@ -8,6 +8,20 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **BlackShark V2 Pro** (`0x0555`), from m0n0rail's captures in issue #5: battery, link,
+  hardware mic mute, sidetone (shown as sent: the headset never answers a read of it), do
+  not disturb, auto power off and mic EQ. Writes go out as interrupt OUT reports, and the
+  dongle's opening request is sent once per session, as Synapse does. Silence means the
+  headset is off, not that the dongle is stuck. Untested on hardware by this project.
+- **Several headsets.** Each supported model is a profile (`headset-device::PROFILES`), and
+  a driver per protocol family (`headset-driver`) owns its reads, writes and events. The
+  panel and the window show only what the connected headset has, and list device-only
+  settings generically. With more than one plugged in, the panel's settings and the
+  window's Headset page pick one, and the choice is kept.
+- **`headsetctl status`, `apply` and `--device`**: read and change any supported headset
+  by name. `status --supported` lists the profiles. The parameter-id commands (`get`,
+  `set`, `noise`, `eq`, `param`) speak the V3 Pro's protocol and refuse other headsets.
+
 - **Audio equalizer** (`headsetctl eq`). The ten bands live on the headset in nine slots
   (`0x15`); `0x60` marks the active one. `eq` lists them, `eq --slot N` makes one of the
   four vendor presets active, and `--bands` replaces its gains (-6..=6 dB). A write is the

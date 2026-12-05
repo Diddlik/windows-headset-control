@@ -27,6 +27,20 @@ use crate::render::json::SCHEMA_VERSION;
 /// alone was never seen on the wire.
 const SIDETONE_ENABLE: u8 = 0x18;
 
+/// Opens the headset for the commands below, which speak the BlackShark V3
+/// Pro's protocol by parameter id. Another headset is refused before anything
+/// is sent: the same id can mean something else there, or nothing.
+fn open_v3(backend: &dyn HidBackend) -> Result<ControlSession> {
+    let found = headset_device::resolve(backend, crate::preferred_device().as_deref())?;
+    if found.profile.protocol != headset_device::Protocol::RazerV3 {
+        bail!(
+            "this command speaks the BlackShark V3 Pro's protocol; the headset found is              the {}. Use `headsetctl status` and `headsetctl apply` instead.",
+            found.profile.name
+        );
+    }
+    Ok(ControlSession::open_found(backend, found)?)
+}
+
 fn hex_list(ids: &[u8]) -> String {
     ids.iter()
         .map(|i| format!("{i:#04x}"))
@@ -66,7 +80,7 @@ fn link_is_up(frame: &ParamFrame) -> bool {
 
 pub fn run_get(backend: &dyn HidBackend, args: &GetArgs, as_json: bool) -> Result<String> {
     let param = lookup(&args.name)?;
-    let mut session = ControlSession::open(backend)?;
+    let mut session = open_v3(backend)?;
     let request = encode_read(param.id(), None)?;
     let frame = session.exchange(&request, param.id(), false)?;
 
@@ -161,7 +175,7 @@ pub fn run_set(backend: &dyn HidBackend, args: &SetArgs, as_json: bool) -> Resul
         }
     }
 
-    let mut session = ControlSession::open(backend)?;
+    let mut session = open_v3(backend)?;
 
     if param == Param::Sidetone {
         let enable = encode_write(SIDETONE_ENABLE, 1)?;
@@ -235,7 +249,7 @@ pub fn run_noise(backend: &dyn HidBackend, args: &NoiseArgs, as_json: bool) -> R
         }
     }
 
-    let mut session = ControlSession::open(backend)?;
+    let mut session = open_v3(backend)?;
     let read = encode_read(NOISE_PARAM, None)?;
     let frame = session.exchange(&read, NOISE_PARAM, false)?;
 
@@ -388,7 +402,7 @@ pub fn run_eq(backend: &dyn HidBackend, args: &EqArgs, as_json: bool) -> Result<
         }
     }
 
-    let mut session = ControlSession::open(backend)?;
+    let mut session = open_v3(backend)?;
     let Some(slot) = args.slot else {
         let mut slots = Vec::new();
         for s in READ_SLOTS {
@@ -427,7 +441,7 @@ fn run_eq_preset(backend: &dyn HidBackend, name: &str, as_json: bool) -> Result<
             known.join(", ")
         );
     };
-    let mut session = ControlSession::open(backend)?;
+    let mut session = open_v3(backend)?;
     for (param, frame) in encode_profile_writes(TRAY_SLOT, preset.bands, preset.id)? {
         let ack = session.exchange(&frame, param, true)?;
         check_result(&ack, "eq")?;
@@ -544,7 +558,7 @@ pub fn run_param(backend: &dyn HidBackend, args: &ParamArgs, as_json: bool) -> R
                     hex_list(&INDEXED_READS)
                 );
             }
-            let mut session = ControlSession::open(backend)?;
+            let mut session = open_v3(backend)?;
             let request = encode_read(*id, *index)?;
             let frame = session.exchange(&request, *id, false)?;
             Ok(render_raw(*id, false, &frame, as_json))
@@ -565,7 +579,7 @@ pub fn run_param(backend: &dyn HidBackend, args: &ParamArgs, as_json: bool) -> R
                      `headsetctl eq` for it."
                 );
             }
-            let mut session = ControlSession::open(backend)?;
+            let mut session = open_v3(backend)?;
             let request = encode_write(*id, *value)?;
             let frame = session.exchange(&request, *id, true)?;
             Ok(render_raw(*id, true, &frame, as_json))

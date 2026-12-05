@@ -1,6 +1,6 @@
 # windows-headset-control
 
-Control your Razer BlackShark V3 Pro headset from the Windows tray, without running Synapse.
+Control your Razer BlackShark V3 Pro or V2 Pro headset from the Windows tray, without running Synapse.
 
 <img src="docs/images/panel.png" alt="The tray panel: battery, microphone state, game/chat balance, and noise control" width="342">
 
@@ -15,20 +15,26 @@ of memory and starts with Windows if you let it.
 
 ## Will it work with my headset?
 
-**The BlackShark V3 Pro, and only that:**
+**These headsets, and only these:**
 
-| Variant | Connection | USB product id |
+| Headset | Connection | USB product id |
 | --- | --- | --- |
-| PlayStation (PS) | USB dongle | `0x101B` |
-| PC | USB dongle | `0x0577` |
-| PC | headset on its USB cable | `0x0576` |
+| BlackShark V3 Pro, PlayStation (PS) | USB dongle | `0x101B` |
+| BlackShark V3 Pro, PC | USB dongle | `0x0577` |
+| BlackShark V3 Pro, PC | headset on its USB cable | `0x0576` |
+| BlackShark V2 Pro | USB dongle | `0x0555` |
 
 All USB vendor id `0x1532`. Other products **are not supported**, including other
-BlackShark models. This talks to the
+BlackShark models. The V2 Pro has battery, mic mute, sidetone, do not disturb, auto power
+off and mic EQ; it has no game/chat balance, noise control or equalizer the app can set. Its
+protocol was captured by m0n0rail ([issue #5](https://github.com/cunningorb/windows-headset-control/issues/5)),
+and the app shows only what that work established. With more than one headset plugged in,
+pick one in the panel's settings or with `headsetctl --device`. This talks to the
 headset in a language worked out by watching it, not from documentation, so a different
 product id is a different device until somebody does that work again.
 
-Not sure what you have? Install it and run `headsetctl list --vendor-id 0x1532`. If that
+Not sure what you have? Install it and run `headsetctl status`, or
+`headsetctl list --vendor-id 0x1532`. If that
 prints nothing, this can't talk to your headset.
 
 ## Install

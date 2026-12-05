@@ -50,4 +50,9 @@ pub enum ProtocolError {
 
     #[error("unknown role byte {role:#04x}")]
     UnknownRole { role: u8 },
+
+    /// A report whose concatenated messages do not add up (BlackShark V2 Pro
+    /// framing). Refused whole: a wrong length would shift every byte after it.
+    #[error("malformed message at byte {offset}: {why}")]
+    MalformedMessage { offset: usize, why: &'static str },
 }

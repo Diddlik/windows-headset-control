@@ -232,27 +232,35 @@ fn run_render_panel() {
     let dir = args.first().cloned().unwrap_or_else(|| ".".to_string());
     let _ = std::fs::create_dir_all(&dir);
 
+    let v3 = headset_device::profile_by_key("razer-blackshark-v3-pro").expect("profile");
+    let preview = |pid: u16| headset_driver::Snapshot {
+        caps: headset_driver::capabilities_of(v3, pid),
+        device_key: Some(v3.key),
+        product_id: Some(pid),
+        ..Default::default()
+    };
     let base = HeadsetState {
-        device_name: Some("BlackShark V3 Pro PS HID".into()),
-        connected: Some(true),
-        battery: Some(49),
-        sidetone: Some(0),
-        game_chat: Some(10),
-        noise: Some(NoiseControl {
-            mode: NoiseMode::Anc,
-            anc_level: 3,
-        }),
-        mic_mute_hardware: Some(false),
+        device: headset_driver::Snapshot {
+            device_name: Some("BlackShark V3 Pro PS HID".into()),
+            connected: Some(true),
+            battery: Some(49),
+            sidetone: Some(0),
+            game_chat: Some(10),
+            noise: Some(NoiseControl {
+                mode: NoiseMode::Anc,
+                anc_level: 3,
+            }),
+            mic_mute_hardware: Some(false),
+            charging: Some(false),
+            wheel: Some(0x00),
+            eq: Some(headset_protocol::EqTable {
+                slot: 1,
+                bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
+            }),
+            ..preview(headset_device::V3_PRO_PC_DONGLE)
+        },
         mic_mute_os: Some(false),
         warn_vendor_software: true,
-        dongle_silent: false,
-        product_id: Some(headset_tray::state::PC_DONGLE),
-        charging: Some(false),
-        wheel: Some(0x00),
-        eq: Some(headset_protocol::EqTable {
-            slot: 1,
-            bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
-        }),
     };
 
     let mut cases: Vec<(&str, HeadsetState, View)> = Vec::new();
@@ -281,28 +289,43 @@ fn run_render_panel() {
 
     // The wedged dongle: the control channel is open and answering nothing, so
     // every proxied value is unknown and the header carries the remedy.
-    let silent = HeadsetState {
+    let silent = HeadsetState::from(headset_driver::Snapshot {
         device_name: base.device_name.clone(),
-        connected: None,
-        battery: None,
-        sidetone: None,
-        game_chat: None,
-        noise: None,
-        mic_mute_hardware: None,
-        mic_mute_os: None,
-        product_id: base.product_id,
-        charging: None,
-        wheel: None,
-        eq: None,
-        warn_vendor_software: false,
         dongle_silent: true,
-    };
+        ..preview(headset_device::V3_PRO_PC_DONGLE)
+    });
     cases.push(("dongle-not-responding", silent, View::Main));
 
     let mut wired = base.clone();
-    wired.product_id = Some(headset_device::WIRED_PRODUCT_ID);
-    wired.charging = Some(true);
+    wired.device = headset_driver::Snapshot {
+        charging: Some(true),
+        ..preview(headset_device::V3_PRO_WIRED)
+    };
+    wired.connected = Some(true);
+    wired.battery = Some(49);
     cases.push(("wired-charging", wired, View::Main));
+
+    // The V2 Pro: no game/chat, noise, EQ or wheel; sidetone as sent; extras.
+    let v2 = headset_device::profile_by_key("razer-blackshark-v2-pro").expect("profile");
+    let v2_caps = headset_driver::capabilities_of(v2, headset_device::V2_PRO_DONGLE);
+    let v2_state = HeadsetState {
+        device: headset_driver::Snapshot {
+            extras: vec![Some(0), Some(15), Some(1)],
+            caps: v2_caps,
+            device_key: Some(v2.key),
+            device_name: Some("Razer BlackShark V2 Pro".into()),
+            product_id: Some(headset_device::V2_PRO_DONGLE),
+            connected: Some(true),
+            battery: Some(55),
+            sidetone: Some(6),
+            sidetone_sent: true,
+            mic_mute_hardware: Some(false),
+            ..Default::default()
+        },
+        mic_mute_os: Some(false),
+        warn_vendor_software: false,
+    };
+    cases.push(("v2-pro", v2_state, View::Main));
 
     cases.push(("settings", base.clone(), View::Settings));
 
@@ -506,7 +529,8 @@ fn run_tray() {
     let worker_hwnd = hwnd.clone();
     let device_thread = std::thread::spawn(move || {
         let backend = headset_device::WindowsHidBackend::new();
-        worker::run(&backend, rx, |s| {
+        let preferred = headset_tray::settings::preferred_device();
+        worker::run(&backend, preferred, rx, |s| {
             if let Ok(mut guard) = worker_state.lock() {
                 // Merge, never replace: `mic_mute_os` and `warn_vendor_software`
                 // belong to the UI thread and the worker has no values for them.

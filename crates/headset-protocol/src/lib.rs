@@ -6,6 +6,7 @@ pub mod error;
 pub mod frame;
 pub mod noise;
 pub mod param;
+pub mod v2pro;
 
 pub use eq::{
     encode_eq_writes, encode_profile_writes, library_preset, slot_is_active, EqTable,

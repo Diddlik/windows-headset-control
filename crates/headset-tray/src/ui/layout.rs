@@ -143,6 +143,13 @@ pub enum HitTarget {
     OpenEq,
     /// The band sliders, live only while a writable slot is active.
     EqBands,
+    /// One choice of a device's extra setting: its index in `caps.extras`.
+    Extra {
+        index: u8,
+        value: u8,
+    },
+    /// One of the plugged-in headsets, by its index in `state.devices`.
+    Device(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -783,9 +790,20 @@ fn main_body(
     }
 
     b.dim = !live;
-    sound_card(b, state, live, y, tracks);
-    noise_card(b, state, live, y);
-    eq_card(b, state, live, y);
+    // What the headset lacks is left out, not drawn greyed: greyed means
+    // "not readable right now".
+    if state.caps.sidetone.is_some() || state.caps.game_chat.is_some() {
+        sound_card(b, state, live, y, tracks);
+    }
+    if state.caps.noise.is_some() {
+        noise_card(b, state, live, y);
+    }
+    if state.caps.eq.is_some() {
+        eq_card(b, state, live, y);
+    }
+    if !state.caps.extras.is_empty() {
+        extras_card(b, state, live, y);
+    }
     b.dim = false;
 
     // ---- footer ------------------------------------------------------------
@@ -822,7 +840,7 @@ fn status_tiles(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) 
     // ---- battery -----------------------------------------------------------
     let bat = Rect::new(PAD, *y, tw, th);
     b.card(bat);
-    let charging = state.charging == Some(true) && state.pc_variant();
+    let charging = state.charging == Some(true) && state.caps.charging;
     let ix = bat.x + CARD_PAD;
     let iw = bat.w - 2.0 * CARD_PAD;
     b.caption(
@@ -911,7 +929,20 @@ fn sound_card(
     y: &mut f32,
     tracks: &mut Vec<TrackGeometry>,
 ) {
-    let card = Rect::new(PAD, *y, CONTENT_W, 190.0);
+    let mut sliders = Vec::new();
+    if state.caps.game_chat.is_some() {
+        sliders.push((SliderParam::GameChat, "Game / Chat mix", None));
+    }
+    if state.caps.sidetone.is_some() {
+        // A level never read back is shown as sent, and says so.
+        let hint = if state.sidetone_sent {
+            "· as sent"
+        } else {
+            "· hear your own voice"
+        };
+        sliders.push((SliderParam::Sidetone, "Sidetone", Some(hint)));
+    }
+    let card = Rect::new(PAD, *y, CONTENT_W, 38.0 + 76.0 * sliders.len() as f32);
     b.card(card);
     let ix = card.x + CARD_PAD;
     let iw = card.w - 2.0 * CARD_PAD;
@@ -923,14 +954,7 @@ fn sound_card(
         Align::Left,
     );
     let mut sy = card.y + 38.0;
-    for (param, label, hint) in [
-        (SliderParam::GameChat, "Game / Chat mix", None),
-        (
-            SliderParam::Sidetone,
-            "Sidetone",
-            Some("· hear your own voice"),
-        ),
-    ] {
+    for (param, label, hint) in sliders {
         slider(b, state, live, param, label, hint, ix, iw, &mut sy, tracks);
     }
     *y = card.bottom() + GAP;
@@ -1068,6 +1092,68 @@ fn segmented(
             b.hits.push((r, *target));
         }
     }
+}
+
+/// A device's extra settings, one segmented row each. Lets a headset add a
+/// toggle or a choice without a widget of its own.
+fn extras_card(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) {
+    let extras = state.caps.extras;
+    let row_h = 18.0 + 6.0 + SEG_BTN_H + 2.0 * SEG_PAD + 12.0;
+    let card = Rect::new(PAD, *y, CONTENT_W, 38.0 + row_h * extras.len() as f32);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+    let iw = card.w - 2.0 * CARD_PAD;
+    let muted = b.tint(b.c.muted);
+    b.caption(
+        Rect::new(ix, card.y + 12.0, iw, 14.0),
+        "HEADSET",
+        muted,
+        Align::Left,
+    );
+    let mut ry = card.y + 38.0;
+    for (i, e) in extras.iter().enumerate() {
+        let value = state.extras.get(i).copied().flatten().filter(|_| live);
+        let text = b.tint(b.c.text);
+        let row = Rect::new(ix, ry, iw, 18.0);
+        b.text(row, e.title, FS_BODY, W_REGULAR, text, Align::Left);
+        let shown = match value {
+            Some(v) => e.label(v).map_or_else(|| format!("{v}"), str::to_string),
+            None => "--".into(),
+        };
+        let shown = if e.access == headset_driver::Access::Sent && value.is_some() {
+            format!("{shown} (sent)")
+        } else {
+            shown
+        };
+        b.text(row, &shown, FS_BODY, W_SEMIBOLD, text, Align::Right);
+        let choices: Vec<(u8, &str)> = match e.kind {
+            headset_driver::ExtraKind::Toggle => vec![(0, "Off"), (1, "On")],
+            headset_driver::ExtraKind::Choice(c) => c.to_vec(),
+        };
+        let segs: Vec<(&str, HitTarget)> = choices
+            .iter()
+            .map(|(v, l)| {
+                (
+                    *l,
+                    HitTarget::Extra {
+                        index: i as u8,
+                        value: *v,
+                    },
+                )
+            })
+            .collect();
+        let active = value.and_then(|v| choices.iter().position(|(c, _)| *c == v));
+        segmented(
+            b,
+            Rect::new(ix, ry + 24.0, iw, SEG_BTN_H + 2.0 * SEG_PAD),
+            &segs,
+            active,
+            FS_SMALL,
+            live,
+        );
+        ry += row_h;
+    }
+    *y = card.bottom() + GAP;
 }
 
 /// Mode segments and the four ANC level buttons.
@@ -1454,10 +1540,47 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
     let split_on = crate::settings_split_game_and_chat();
     let problem = crate::settings_output_problem();
 
+    // ---- which headset -----------------------------------------------------
+    // Only when there is a choice: one headset plugged in is simply used.
+    if state.devices.len() > 1 {
+        group_caption(b, y, "HEADSET IN USE", None);
+        let card = Rect::new(
+            PAD,
+            *y,
+            CONTENT_W,
+            SEG_BTN_H + 2.0 * SEG_PAD + 2.0 * CARD_PAD,
+        );
+        b.card(card);
+        let segs: Vec<(&str, HitTarget)> = state
+            .devices
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.name, HitTarget::Device(i as u8)))
+            .collect();
+        let active = state
+            .devices
+            .iter()
+            .position(|d| Some(d.key) == state.device_key);
+        segmented(
+            b,
+            Rect::new(
+                card.x + CARD_PAD,
+                card.y + CARD_PAD,
+                card.w - 2.0 * CARD_PAD,
+                SEG_BTN_H + 2.0 * SEG_PAD,
+            ),
+            &segs,
+            active,
+            FS_SMALL,
+            true,
+        );
+        *y = card.bottom() + GAP;
+    }
+
     // ---- headset -----------------------------------------------------------
     // Only through the dongle the values were captured on, and only while the
     // headset says which one it holds: a segment lit on a guess would be a lie.
-    if state.product_id == Some(crate::state::PC_DONGLE) {
+    if state.caps.wheel.is_some() {
         if let Some(current) = state.wheel {
             group_caption(b, y, "HEADSET", Some("stored on the headset"));
             let card = Rect::new(PAD, *y, CONTENT_W, 105.0);
@@ -2029,27 +2152,30 @@ mod tests {
     use super::*;
 
     fn connected() -> HeadsetState {
+        let v3 = headset_device::profile_by_key("razer-blackshark-v3-pro").unwrap();
         HeadsetState {
-            device_name: Some("BlackShark V3 Pro PS HID".into()),
-            connected: Some(true),
-            battery: Some(49),
-            sidetone: Some(0),
-            game_chat: Some(10),
-            noise: Some(NoiseControl {
-                mode: NoiseMode::Anc,
-                anc_level: 3,
-            }),
-            mic_mute_hardware: Some(false),
+            device: headset_driver::Snapshot {
+                caps: headset_driver::capabilities_of(v3, 0x101B),
+                device_key: Some(v3.key),
+                device_name: Some("BlackShark V3 Pro PS HID".into()),
+                connected: Some(true),
+                battery: Some(49),
+                sidetone: Some(0),
+                game_chat: Some(10),
+                noise: Some(NoiseControl {
+                    mode: NoiseMode::Anc,
+                    anc_level: 3,
+                }),
+                mic_mute_hardware: Some(false),
+                product_id: Some(0x101B),
+                eq: Some(EqTable {
+                    slot: 1,
+                    bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
+                }),
+                ..Default::default()
+            },
             mic_mute_os: Some(false),
             warn_vendor_software: true,
-            dongle_silent: false,
-            product_id: Some(0x101B),
-            charging: None,
-            wheel: None,
-            eq: Some(EqTable {
-                slot: 1,
-                bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
-            }),
         }
     }
 
@@ -2076,9 +2202,10 @@ mod tests {
     }
 
     fn in_mode(mode: NoiseMode, anc_level: u8) -> HeadsetState {
-        HeadsetState {
-            noise: Some(NoiseControl { mode, anc_level }),
-            ..connected()
+        {
+            let mut s = connected();
+            s.noise = Some(NoiseControl { mode, anc_level });
+            s
         }
     }
 
@@ -2291,10 +2418,11 @@ mod tests {
     #[test]
     fn the_mic_tile_names_who_is_muting() {
         let at = |hw, os| {
-            mic_source(&HeadsetState {
-                mic_mute_hardware: Some(hw),
-                mic_mute_os: Some(os),
-                ..connected()
+            mic_source(&{
+                let mut s = connected();
+                s.mic_mute_hardware = Some(hw);
+                s.mic_mute_os = Some(os);
+                s
             })
         };
         assert_eq!(at(false, false), "Click to mute in Windows");
@@ -2307,10 +2435,11 @@ mod tests {
     fn a_click_is_offered_only_when_it_changes_what_is_shown() {
         let p = |hw, os| {
             build(
-                &HeadsetState {
-                    mic_mute_hardware: Some(hw),
-                    mic_mute_os: Some(os),
-                    ..connected()
+                &{
+                    let mut s = connected();
+                    s.mic_mute_hardware = Some(hw);
+                    s.mic_mute_os = Some(os);
+                    s
                 },
                 View::Main,
             )
@@ -2329,10 +2458,11 @@ mod tests {
         let c = DARK;
         let at = |pct, charging| {
             battery_color(
-                &HeadsetState {
-                    battery: Some(pct),
-                    charging,
-                    ..connected()
+                &{
+                    let mut s = connected();
+                    s.battery = Some(pct);
+                    s.charging = charging;
+                    s
                 },
                 &c,
             )
@@ -2340,9 +2470,10 @@ mod tests {
         assert_eq!(at(15, None), c.danger);
         assert_eq!(at(16, None), c.text);
         assert_eq!(at(10, Some(true)), c.text);
-        let unknown = HeadsetState {
-            connected: Some(false),
-            ..connected()
+        let unknown = {
+            let mut s = connected();
+            s.connected = Some(false);
+            s
         };
         assert_eq!(battery_color(&unknown, &c), c.muted);
     }
@@ -2451,7 +2582,10 @@ mod tests {
         let mut s = connected();
         s.wheel = Some(0x00);
         assert!(!targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));
-        s.product_id = Some(crate::state::PC_DONGLE);
+        s.caps = headset_driver::capabilities_of(
+            headset_device::profile_by_key("razer-blackshark-v3-pro").unwrap(),
+            headset_device::V3_PRO_PC_DONGLE,
+        );
         assert!(targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));
         s.wheel = None;
         assert!(!targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));

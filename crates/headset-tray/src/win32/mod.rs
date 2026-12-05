@@ -112,6 +112,11 @@ const ID_APPEARANCE_BASE: usize = 350;
 const ID_EQ_BAND_BASE: usize = 400;
 /// Output choice: plus `slot * 100 + index` in the window's device list.
 const ID_OUTPUT_BASE: usize = 600;
+/// A headset in use: plus its index in `state.devices`.
+const ID_DEVICE_BASE: usize = 360;
+/// An extra setting: plus `index * 20 + choice`, `choice` counting the
+/// setting's segments (off and on, for a toggle).
+const ID_EXTRA_BASE: usize = 900;
 /// The switches the main window shows, in the order its ids count them.
 const TOGGLES: [HitTarget; 6] = [
     HitTarget::ToggleOutputSwitch,
@@ -616,7 +621,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     // with CTX free, so state updates are not dropped.
                     let applied =
                         with_ctx(|ctx| ctx.profiles.applied().map(|p| p.name.clone())).flatten();
-                    show_menu(hwnd, applied);
+                    let eq_profiles = with_ctx(|ctx| {
+                        ctx.state
+                            .lock()
+                            .ok()
+                            .is_some_and(|s| s.caps.eq.as_ref().is_some_and(|e| e.profiles))
+                    })
+                    .unwrap_or(false);
+                    show_menu(hwnd, applied, eq_profiles);
                 }
                 _ => {}
             }
@@ -1369,6 +1381,25 @@ fn on_command(id: usize, ctx: &mut Ctx) {
             let k = i - ID_EQ_BAND_BASE;
             set_eq_band(ctx, k / 13, (k % 13) as i8 - 6);
         }
+        i if (ID_DEVICE_BASE..ID_DEVICE_BASE + 10).contains(&i) => {
+            apply_target(ctx, HitTarget::Device((i - ID_DEVICE_BASE) as u8));
+        }
+        i if (ID_EXTRA_BASE..ID_EXTRA_BASE + 200).contains(&i) => {
+            let (index, choice) = ((i - ID_EXTRA_BASE) / 20, (i - ID_EXTRA_BASE) % 20);
+            let value = ctx.state.lock().ok().and_then(|s| {
+                let e = s.caps.extras.get(index)?;
+                window::extra_choices(e).get(choice).map(|(v, _)| *v)
+            });
+            if let Some(value) = value {
+                apply_target(
+                    ctx,
+                    HitTarget::Extra {
+                        index: index as u8,
+                        value,
+                    },
+                );
+            }
+        }
         i if (ID_OUTPUT_BASE..ID_OUTPUT_BASE + 300).contains(&i) => {
             let k = i - ID_OUTPUT_BASE;
             let slot = window::SLOTS[k / 100];
@@ -1417,7 +1448,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// Deliberately minimal: everything about the headset lives in the panel now.
 /// This exists because the panel design has nowhere sensible to put Exit, and a
 /// tray icon with no way to quit is hostile.
-unsafe fn show_menu(hwnd: HWND, applied_profile: Option<String>) {
+unsafe fn show_menu(hwnd: HWND, applied_profile: Option<String>, eq_profiles: bool) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let _ = AppendMenuW(
         menu,
@@ -1431,29 +1462,32 @@ unsafe fn show_menu(hwnd: HWND, applied_profile: Option<String>) {
         ID_REFRESH,
         PCWSTR(wide("Refresh").as_ptr()),
     );
-    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-    let profiles_on = crate::settings::game_profiles();
-    let label = match applied_profile.filter(|_| profiles_on) {
-        Some(name) => format!("Game profiles: {name}"),
-        None => "Game profiles".to_string(),
-    };
-    let check = if profiles_on {
-        MF_CHECKED
-    } else {
-        MF_UNCHECKED
-    };
-    let _ = AppendMenuW(
-        menu,
-        MF_STRING | check,
-        ID_GAME_PROFILES,
-        PCWSTR(wide(&label).as_ptr()),
-    );
-    let _ = AppendMenuW(
-        menu,
-        MF_STRING,
-        ID_EDIT_PROFILES,
-        PCWSTR(wide("Edit game profiles...").as_ptr()),
-    );
+    // Only for a headset whose EQ takes a profile's curve.
+    if eq_profiles {
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let profiles_on = crate::settings::game_profiles();
+        let label = match applied_profile.filter(|_| profiles_on) {
+            Some(name) => format!("Game profiles: {name}"),
+            None => "Game profiles".to_string(),
+        };
+        let check = if profiles_on {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | check,
+            ID_GAME_PROFILES,
+            PCWSTR(wide(&label).as_ptr()),
+        );
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_EDIT_PROFILES,
+            PCWSTR(wide("Edit game profiles...").as_ptr()),
+        );
+    }
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(wide("Exit").as_ptr()));
 
@@ -1568,7 +1602,10 @@ fn tick_profiles(ctx: &mut Ctx) {
         .state
         .lock()
         .ok()
-        .is_some_and(|s| s.connected == Some(true));
+        // A headset whose EQ takes no profile curve has nothing to switch.
+        .is_some_and(|s| {
+            s.connected == Some(true) && s.caps.eq.as_ref().is_some_and(|e| e.profiles)
+        });
     if !up {
         ctx.profiles.forget();
         return;
@@ -1726,6 +1763,23 @@ fn apply_target(ctx: &mut Ctx, target: HitTarget) {
         }
         HitTarget::Wheel(v) => {
             let _ = ctx.commands.send(Command::SetWheel(v));
+        }
+        HitTarget::Extra { index, value } => {
+            let _ = ctx.commands.send(Command::SetExtra {
+                index: index.into(),
+                value,
+            });
+        }
+        HitTarget::Device(i) => {
+            let key = ctx
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.devices.get(usize::from(i)).map(|d| d.key));
+            if let Some(key) = key {
+                crate::settings::set_preferred_device(key);
+                let _ = ctx.commands.send(Command::SelectDevice(key));
+            }
         }
         HitTarget::EqPreset(slot) => {
             let _ = ctx.commands.send(Command::SelectEq(slot));

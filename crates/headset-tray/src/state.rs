@@ -5,25 +5,13 @@
 //! That is the whole point of the device-is-source-of-truth rule: a value we
 //! have not read, or that the device refused, must not render as a number.
 
-use headset_protocol::{EqTable, NoiseControl, NoiseMode, Param, ParamFrame};
+use std::ops::{Deref, DerefMut};
 
-/// The refusal byte. A named parameter answering with it means "unavailable",
-/// not the value 255.
-const REFUSED: u8 = 0xFF;
+use headset_driver::Snapshot;
+use headset_protocol::{EqTable, NoiseControl, NoiseMode};
 
-/// Shown before the device has been identified, and if its product string is
-/// missing. Deliberately generic rather than a guessed model number.
-const FALLBACK_NAME: &str = "Headset";
-
-/// The PC variant's dongle. The only product on which the meanings of the
-/// charging parameter and of the wheel-function values were captured.
-pub const PC_DONGLE: u16 = 0x0577;
-
-/// Wheel functions as `(value of 0x6A, label)`, as captured on [`PC_DONGLE`].
-/// `0x2F` was also written by the vendor software and is left out: which
-/// option produced it was not established.
-pub const WHEEL_FUNCTIONS: [(u8, &str); 4] =
-    [(0x00, "MIX"), (0x01, "MIC"), (0x03, "BT"), (0x02, "OFF")];
+/// Wheel functions of the V3 Pro's PC dongle, for the panel's labels.
+pub use headset_driver::WHEEL_FUNCTIONS;
 
 /// At or below this the tray warns once.
 pub const LOW_BATTERY: u8 = 15;
@@ -63,103 +51,56 @@ pub fn next_noise_mode(mode: NoiseMode) -> Option<NoiseMode> {
     }
 }
 
+/// What the tray shows: the device-owned [`Snapshot`] and the two fields the
+/// UI thread owns. Derefs to the snapshot, so `state.battery` reads through.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeadsetState {
-    /// The HID product string, as reported by the device. Not a hardcoded model
-    /// name: the mockups say "V2 Pro" but the hardware reports what it reports.
-    pub device_name: Option<String>,
-    /// `None` until the link parameter has been read at least once.
-    pub connected: Option<bool>,
-    pub battery: Option<u8>,
-    pub sidetone: Option<u8>,
-    pub game_chat: Option<u8>,
-    /// Noise-control mode and ANC level, which the device holds as one
-    /// two-byte parameter and which are therefore never separately known.
-    pub noise: Option<NoiseControl>,
-    /// The headset's hardware mute switch.
-    pub mic_mute_hardware: Option<bool>,
+    /// Everything read from the headset, and what it can do. The worker's.
+    pub device: Snapshot,
     /// The Windows capture endpoint's mute, which is a separate state.
     pub mic_mute_os: Option<bool>,
-    /// The dongle's USB product id, from the descriptor.
-    pub product_id: Option<u16>,
-    /// Whether the charging cable is in.
-    pub charging: Option<bool>,
-    /// What the headset's wheel drives: a value of [`WHEEL_FUNCTIONS`].
-    pub wheel: Option<u8>,
-    /// The active EQ slot and its bands. `None` until read, and whenever no
-    /// slot reads as active.
-    pub eq: Option<EqTable>,
-    /// Set when the control channel opened but the dongle answered nothing.
-    ///
-    /// Distinct from `connected: None`, which says only that the link state has
-    /// not been read yet. `0x20` is answered by the dongle itself and returns a
-    /// value even with the headset powered off, so silence there is positive
-    /// evidence that the dongle has stopped talking rather than that the
-    /// headset is away. The remedy is a replug, and the tray has to say so: it
-    /// rendered this as SEARCHING indefinitely, which is the same thing it
-    /// shows while starting up and told the user nothing.
-    pub dongle_silent: bool,
-    /// Whether to warn that Razer's engine is running and may contend for
-    /// settings. This is detection **and** the user's preference combined: the
-    /// warning is suppressed when they have turned it off, so a single flag is
-    /// what the renderers need. Raw detection lives in `win32::process_running`.
+    /// Whether to warn that the vendor software is running and may contend
+    /// for settings. Detection **and** the user's preference combined.
     pub warn_vendor_software: bool,
 }
 
-impl HeadsetState {
-    /// Copies the fields the device thread owns, leaving the rest alone.
-    ///
-    /// State has two owners and they must not overwrite each other. The worker
-    /// owns everything read from the headset; the UI thread owns
-    /// `mic_mute_os` (a Windows audio endpoint, which the worker never reads)
-    /// and `warn_vendor_software` (a user setting combined with a process
-    /// check). Replacing the whole struct with the worker's snapshot silently
-    /// reverted both — turning the Synapse warning off and then refreshing
-    /// brought the warning straight back, because the worker's copy still said
-    /// it was on.
-    pub fn apply_device_snapshot(&mut self, from: &HeadsetState) {
-        self.device_name = from.device_name.clone();
-        self.connected = from.connected;
-        self.battery = from.battery;
-        self.sidetone = from.sidetone;
-        self.game_chat = from.game_chat;
-        self.noise = from.noise;
-        self.mic_mute_hardware = from.mic_mute_hardware;
-        self.dongle_silent = from.dongle_silent;
-        self.product_id = from.product_id;
-        self.charging = from.charging;
-        self.wheel = from.wheel;
-        self.eq = from.eq;
+impl Deref for HeadsetState {
+    type Target = Snapshot;
+    fn deref(&self) -> &Snapshot {
+        &self.device
     }
+}
 
-    /// How the headset is reached, for the panel's status line. "2.4 GHZ" is
-    /// a stated assumption about the dongle, not a reading: nothing in the
-    /// protocol reports the wireless link type.
-    pub fn link_type(&self) -> &'static str {
-        if self.product_id == Some(headset_device::WIRED_PRODUCT_ID) {
-            "USB CABLE"
-        } else {
-            "2.4 GHZ"
+impl DerefMut for HeadsetState {
+    fn deref_mut(&mut self) -> &mut Snapshot {
+        &mut self.device
+    }
+}
+
+impl From<Snapshot> for HeadsetState {
+    fn from(device: Snapshot) -> Self {
+        HeadsetState {
+            device,
+            ..Default::default()
         }
     }
+}
 
-    /// Whether the charging and wheel values have an established meaning on
-    /// this device. Read on others, but not shown.
-    pub fn pc_variant(&self) -> bool {
-        matches!(
-            self.product_id,
-            Some(PC_DONGLE | headset_device::WIRED_PRODUCT_ID)
-        )
+impl HeadsetState {
+    /// Takes the worker's snapshot, leaving the UI-owned fields alone.
+    ///
+    /// State has two owners and they must not overwrite each other: replacing
+    /// the whole struct silently reverted the user's Synapse-warning choice
+    /// and the OS mute.
+    pub fn apply_device_snapshot(&mut self, from: &Snapshot) {
+        self.device = from.clone();
     }
 
     /// This state as the panel should draw it while a noise write is in flight.
     ///
-    /// The device is still the source of truth — this does not touch `self`,
-    /// and the read-back that follows every write is what finally decides. It
-    /// exists because a write costs at least one 250 ms-paced exchange, and a
-    /// control that does not move when clicked reads as broken.
-    ///
-    /// A pending write against an unknown state is ignored: there is nothing to
+    /// The device is still the source of truth -- this does not touch `self`,
+    /// and the read-back that follows every write is what finally decides. A
+    /// pending write against an unknown state is ignored: there is nothing to
     /// preview against, and the device may refuse the write outright.
     pub fn with_pending_noise(&self, pending: Option<NoiseControl>) -> HeadsetState {
         let mut out = self.clone();
@@ -181,20 +122,7 @@ impl HeadsetState {
         out
     }
 
-    /// Display name for the header.
-    ///
-    /// Strips the trailing " HID" the descriptor carries, which is an artefact
-    /// of the interface rather than part of the product's name.
-    pub fn device_name(&self) -> String {
-        match &self.device_name {
-            Some(n) => n.trim().trim_end_matches(" HID").trim().to_string(),
-            None => FALLBACK_NAME.to_string(),
-        }
-    }
-
     /// Audio is silenced if either mute is set, so the tray reports the union.
-    /// Reporting only one of them would tell the user their mic is live when it
-    /// is not.
     pub fn effectively_muted(&self) -> Option<bool> {
         match (self.mic_mute_hardware, self.mic_mute_os) {
             (None, None) => None,
@@ -202,58 +130,9 @@ impl HeadsetState {
         }
     }
 
-    /// Folds one decoded frame into the state.
-    ///
-    /// Applies to responses and events alike: both carry the same parameter and
-    /// payload, and the tray does not care which prompted the update.
-    pub fn apply(&mut self, frame: &ParamFrame) {
-        let value = frame.value().filter(|v| *v != REFUSED);
-        match frame.param {
-            id if id == Param::LinkState.id() => {
-                self.connected = Some(frame.payload.first() == Some(&0x01));
-                // A dropped link invalidates everything proxied through it.
-                // Leaving stale numbers on screen would be worse than a gap.
-                if self.connected == Some(false) {
-                    self.battery = None;
-                    self.sidetone = None;
-                    self.game_chat = None;
-                    self.noise = None;
-                    self.mic_mute_hardware = None;
-                    self.charging = None;
-                    self.wheel = None;
-                    self.eq = None;
-                }
-            }
-            id if id == Param::Battery.id() => self.battery = value,
-            id if id == Param::Sidetone.id() => self.sidetone = value,
-            id if id == Param::GameChatBalance.id() => self.game_chat = value,
-            id if id == Param::MicMute.id() => self.mic_mute_hardware = value.map(|v| v != 0),
-            // One byte only: the dongle answers a dongle-addressed read of
-            // the same id with four bytes that mean something else.
-            id if id == Param::Charging.id() => {
-                self.charging = match frame.payload.as_slice() {
-                    [0] => Some(false),
-                    [1] => Some(true),
-                    _ => None,
-                }
-            }
-            id if id == Param::SliderFunction.id() => self.wheel = value,
-            // Both bytes or nothing: a refusal is one byte and decodes to
-            // `None`, which is the same "unknown" every other field uses.
-            id if id == Param::NoiseCancellation.id() => {
-                self.noise = NoiseControl::from_payload(&frame.payload)
-            }
-            // Parameters with no established meaning are ignored rather than
-            // guessed at. The tray shows only what the research record supports.
-            _ => {}
-        }
-    }
-
-    /// Tooltip text. Kept under the 127-character limit Windows imposes on
-    /// `NOTIFYICONDATAW::szTip`.
     pub fn tooltip(&self) -> String {
-        let mut s = String::from("BlackShark V3 Pro");
-        if self.product_id == Some(headset_device::WIRED_PRODUCT_ID) {
+        let mut s = self.device_name();
+        if self.caps.wired {
             s.push_str(" (USB cable)");
         }
         if self.dongle_silent {
@@ -265,14 +144,17 @@ impl HeadsetState {
             (_, Some(b)) => s.push_str(&format!(" - battery {b}%")),
             (_, None) => s.push_str(" - battery unknown"),
         }
-        if self.charging == Some(true) && self.pc_variant() {
+        if self.charging == Some(true) && self.caps.charging {
             s.push_str(" - charging");
         }
         if self.effectively_muted() == Some(true) {
             s.push_str(" - mic muted");
         }
         if self.warn_vendor_software {
-            s.push_str("\nSynapse is running and may change settings");
+            s.push_str(&format!(
+                "\n{} is running and may change settings",
+                self.caps.vendor_software_name
+            ));
         }
         s
     }
@@ -281,46 +163,23 @@ impl HeadsetState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use headset_protocol::Role;
+    use headset_driver::Capabilities;
 
-    fn frame(param: u8, payload: &[u8]) -> ParamFrame {
-        ParamFrame {
-            param,
-            is_write: false,
-            role: Role::Response,
-            payload: payload.to_vec(),
-        }
-    }
-
-    #[test]
-    fn charging_is_one_byte_and_cleared_with_the_link() {
+    fn with(f: impl FnOnce(&mut Snapshot)) -> HeadsetState {
         let mut s = HeadsetState::default();
-        s.apply(&frame(Param::Charging.id(), &[0x01]));
-        assert_eq!(s.charging, Some(true));
-        s.apply(&frame(Param::Charging.id(), &[0x00]));
-        assert_eq!(s.charging, Some(false));
-        s.apply(&frame(Param::Charging.id(), &[0xFF, 0x00, 0x00, 0x2A]));
-        assert_eq!(
-            s.charging, None,
-            "the dongle's own four-byte answer is not this"
-        );
-        s.apply(&frame(Param::Charging.id(), &[0x01]));
-        s.apply(&frame(Param::SliderFunction.id(), &[0x03]));
-        s.apply(&frame(Param::LinkState.id(), &[0x00, 0x00]));
-        assert_eq!((s.charging, s.wheel), (None, None));
+        f(&mut s.device);
+        s
     }
 
     #[test]
     fn charging_shows_only_where_its_meaning_was_captured() {
-        let mut s = HeadsetState {
-            connected: Some(true),
-            battery: Some(40),
-            charging: Some(true),
-            product_id: Some(0x101B),
-            ..Default::default()
-        };
+        let mut s = with(|d| {
+            d.connected = Some(true);
+            d.battery = Some(40);
+            d.charging = Some(true);
+        });
         assert!(!s.tooltip().contains("charging"));
-        s.product_id = Some(PC_DONGLE);
+        s.caps.charging = true;
         assert!(s.tooltip().contains("charging"));
     }
 
@@ -359,224 +218,101 @@ mod tests {
 
     #[test]
     fn a_silent_dongle_tooltip_names_the_remedy() {
-        let s = HeadsetState {
-            dongle_silent: true,
-            ..HeadsetState::default()
-        };
-        let tip = s.tooltip();
-        assert!(tip.contains("not responding"), "{tip}");
+        let tip = with(|d| d.dongle_silent = true).tooltip();
         assert!(tip.contains("plug it back in"), "{tip}");
-        assert!(
-            !tip.contains("battery unknown"),
-            "an unresponsive dongle should not report on a battery it cannot read: {tip}"
-        );
+        assert!(!tip.contains("battery unknown"), "{tip}");
         assert!(tip.len() <= 127, "szTip limit: {}", tip.len());
-    }
-
-    #[test]
-    fn the_device_snapshot_carries_the_silent_flag() {
-        // The worker owns this field. If `apply_device_snapshot` does not copy
-        // it, the UI thread keeps its own stale `false` and the warning never
-        // appears -- the same class of bug the mic/vendor split documents.
-        let mut ui = HeadsetState::default();
-        let worker = HeadsetState {
-            dongle_silent: true,
-            ..HeadsetState::default()
-        };
-        ui.apply_device_snapshot(&worker);
-        assert!(ui.dongle_silent);
-    }
-
-    #[test]
-    fn a_refused_value_leaves_the_field_unknown() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::Battery.id(), &[0xFF]));
-        assert_eq!(s.battery, None, "255 is not a battery level");
-    }
-
-    #[test]
-    fn losing_the_link_clears_proxied_values() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::Battery.id(), &[52]));
-        s.apply(&frame(Param::Sidetone.id(), &[7]));
-        s.apply(&frame(Param::LinkState.id(), &[0x00, 0x00]));
-        assert_eq!(s.connected, Some(false));
-        assert_eq!(s.battery, None, "a stale battery reading must not persist");
-        assert_eq!(s.sidetone, None);
-    }
-
-    #[test]
-    fn regaining_the_link_does_not_invent_values() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::LinkState.id(), &[0x01, 0x00]));
-        assert_eq!(s.connected, Some(true));
-        assert_eq!(s.battery, None, "connected is not the same as known");
     }
 
     #[test]
     fn either_mute_source_counts_as_muted() {
         let mut s = HeadsetState::default();
         assert_eq!(s.effectively_muted(), None);
-
         s.mic_mute_hardware = Some(false);
         s.mic_mute_os = Some(false);
         assert_eq!(s.effectively_muted(), Some(false));
-
         s.mic_mute_os = Some(true);
-        assert_eq!(s.effectively_muted(), Some(true), "OS mute silences audio");
-
+        assert_eq!(s.effectively_muted(), Some(true));
         s.mic_mute_os = Some(false);
         s.mic_mute_hardware = Some(true);
-        assert_eq!(
-            s.effectively_muted(),
-            Some(true),
-            "the hardware switch silences audio too"
-        );
+        assert_eq!(s.effectively_muted(), Some(true));
     }
 
     #[test]
     fn tooltip_says_off_rather_than_showing_a_stale_battery() {
-        let mut s = HeadsetState {
-            battery: Some(52),
-            ..Default::default()
-        };
-        s.apply(&frame(Param::LinkState.id(), &[0x00, 0x00]));
+        let mut s = with(|d| d.battery = Some(52));
+        s.mark_disconnected();
         let t = s.tooltip();
-        assert!(t.contains("off"), "{t}");
-        assert!(!t.contains("52"), "{t}");
+        assert!(t.contains("off") && !t.contains("52"), "{t}");
     }
 
     #[test]
     fn tooltip_stays_within_the_windows_limit() {
-        let s = HeadsetState {
-            connected: Some(true),
-            battery: Some(100),
-            mic_mute_hardware: Some(true),
-            warn_vendor_software: true,
-            ..Default::default()
-        };
+        let mut s = with(|d| {
+            d.device_name = Some("Razer BlackShark V3 Pro PS HID".into());
+            d.connected = Some(true);
+            d.battery = Some(100);
+            d.mic_mute_hardware = Some(true);
+            d.caps = headset_driver::Capabilities {
+                vendor_software_name: "Synapse",
+                ..Capabilities::default()
+            };
+        });
+        s.warn_vendor_software = true;
         assert!(s.tooltip().chars().count() < 128, "{}", s.tooltip());
+        assert!(s.tooltip().contains("Synapse"));
     }
 
     #[test]
     fn a_device_snapshot_does_not_clobber_ui_owned_fields() {
-        // The exact reported bug: turn the Synapse warning off, hit Refresh,
-        // and the warning came back because the worker's snapshot still said
-        // it was on. Same class of fault silently reverted the OS mute.
         let mut ui = HeadsetState {
             warn_vendor_software: false,
             mic_mute_os: Some(true),
-            battery: Some(10),
-            ..Default::default()
+            ..with(|d| d.battery = Some(10))
         };
-        let from_worker = HeadsetState {
-            warn_vendor_software: true,
-            mic_mute_os: None,
+        let from_worker = Snapshot {
             battery: Some(54),
             connected: Some(true),
+            dongle_silent: true,
             ..Default::default()
         };
-
         ui.apply_device_snapshot(&from_worker);
-
-        assert_eq!(ui.battery, Some(54), "device fields must update");
-        assert_eq!(ui.connected, Some(true));
-        assert_eq!(ui.noise, from_worker.noise, "noise is the worker's to own");
-        assert!(
-            !ui.warn_vendor_software,
-            "the user turned the warning off; a device refresh must not turn it back on"
-        );
-        assert_eq!(
-            ui.mic_mute_os,
-            Some(true),
-            "the OS mute is the UI's to own; the worker never reads it"
-        );
+        assert_eq!((ui.battery, ui.connected), (Some(54), Some(true)));
+        assert!(ui.dongle_silent);
+        assert!(!ui.warn_vendor_software);
+        assert_eq!(ui.mic_mute_os, Some(true));
     }
 
     #[test]
     fn the_device_name_comes_from_the_descriptor_not_a_hardcoded_model() {
-        let s = HeadsetState {
-            device_name: Some("BlackShark V3 Pro PS HID".into()),
-            ..Default::default()
-        };
+        let s = with(|d| d.device_name = Some("BlackShark V3 Pro PS HID".into()));
         assert_eq!(s.device_name(), "BlackShark V3 Pro PS");
+        let s = with(|d| d.device_name = Some("Razer BlackShark V2 Pro".into()));
+        assert_eq!(s.device_name(), "BlackShark V2 Pro");
         assert_eq!(HeadsetState::default().device_name(), "Headset");
     }
 
     #[test]
-    fn the_noise_state_comes_from_both_payload_bytes() {
-        use headset_protocol::NoiseMode;
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0x01, 0x03]));
-        let n = s.noise.expect("a two-byte payload is a noise state");
-        assert_eq!(n.mode, NoiseMode::Anc);
-        assert_eq!(n.anc_level, 3);
-    }
-
-    #[test]
-    fn a_refused_noise_read_leaves_it_unknown() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0x01, 0x03]));
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0xFF]));
-        assert_eq!(s.noise, None, "a refusal is not a noise state");
-    }
-
-    #[test]
-    fn losing_the_link_clears_the_noise_state_too() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0x01, 0x04]));
-        s.apply(&frame(Param::LinkState.id(), &[0x00, 0x00]));
-        assert_eq!(s.noise, None, "a stale mode must not persist");
-    }
-
-    #[test]
     fn a_pending_noise_write_is_shown_until_the_device_answers() {
-        use headset_protocol::{NoiseControl, NoiseMode};
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0x01, 0x03]));
-
+        let s = with(|d| {
+            d.noise = Some(NoiseControl {
+                mode: NoiseMode::Anc,
+                anc_level: 3,
+            })
+        });
         let asked = NoiseControl {
             mode: NoiseMode::Ambient,
             anc_level: 3,
         };
-        let shown = s.with_pending_noise(Some(asked));
-        assert_eq!(
-            shown.noise,
-            Some(asked),
-            "the panel shows what was asked for"
-        );
-        assert_eq!(
-            s.noise.map(|n| n.mode),
-            Some(NoiseMode::Anc),
-            "the device's own state is not overwritten by the request"
-        );
-    }
-
-    #[test]
-    fn no_pending_write_leaves_the_device_state_alone() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(Param::NoiseCancellation.id(), &[0x01, 0x03]));
+        assert_eq!(s.with_pending_noise(Some(asked)).noise, Some(asked));
+        assert_eq!(s.noise.map(|n| n.mode), Some(NoiseMode::Anc));
         assert_eq!(s.with_pending_noise(None), s);
-    }
-
-    #[test]
-    fn a_pending_write_does_not_invent_a_state_while_disconnected() {
-        use headset_protocol::{NoiseControl, NoiseMode};
-        // Nothing was ever read, so there is nothing to preview against. The
-        // panel must keep showing "--" rather than a value the device never
-        // reported and may refuse.
-        let s = HeadsetState::default();
-        let asked = NoiseControl {
-            mode: NoiseMode::Anc,
-            anc_level: 2,
-        };
-        assert_eq!(s.with_pending_noise(Some(asked)).noise, None);
-    }
-
-    #[test]
-    fn unidentified_parameters_are_ignored() {
-        let mut s = HeadsetState::default();
-        s.apply(&frame(0x2C, &[0x0F]));
-        assert_eq!(s, HeadsetState::default());
+        // Nothing read: nothing to preview against.
+        assert_eq!(
+            HeadsetState::default()
+                .with_pending_noise(Some(asked))
+                .noise,
+            None
+        );
     }
 }

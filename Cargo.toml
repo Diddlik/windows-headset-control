@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/headset-protocol",
     "crates/headset-device",
+    "crates/headset-driver",
     "crates/headset-cli",
     "crates/headset-tray",
 ]

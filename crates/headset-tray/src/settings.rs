@@ -35,6 +35,9 @@ const SYNAPSE_WARNING_VALUE: &str = "ShowSynapseWarning";
 const APPEARANCE_VALUE: &str = "Appearance";
 const OUTPUT_SWITCH_VALUE: &str = "SwitchOutputWhenOff";
 const SPLIT_VALUE: &str = "SplitGameAndChat";
+/// The headset to open when several supported ones are plugged in: a
+/// profile key from `headset_device::PROFILES`.
+const PREFERRED_DEVICE_VALUE: &str = "PreferredDevice";
 const RESTORE_OUTPUT_VALUE: &str = "RestoreOutputId";
 const OUTPUT_ISSUE_VALUE: &str = "LastOutputIssue";
 const LOW_BATTERY_VALUE: &str = "WarnLowBattery";
@@ -355,6 +358,15 @@ pub fn set_restore_output(id: Option<&str>) -> bool {
         // Absent is the "nothing owed" state, so a missing value is success.
         None => delete_value(APP_KEY, RESTORE_OUTPUT_VALUE) || restore_output().is_none(),
     }
+}
+
+/// The headset the user last picked, if several were plugged in.
+pub fn preferred_device() -> Option<String> {
+    read_string(HKEY_CURRENT_USER, APP_KEY, PREFERRED_DEVICE_VALUE).filter(|s| !s.is_empty())
+}
+
+pub fn set_preferred_device(key: &str) -> bool {
+    set_string(APP_KEY, PREFERRED_DEVICE_VALUE, key)
 }
 
 /// The last thing that stopped the output switch or the split working, if

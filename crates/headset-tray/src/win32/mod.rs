@@ -123,20 +123,18 @@ struct Ctx {
     panel_hwnd: HWND,
     renderer: Option<crate::ui::render::Renderer>,
     view: crate::ui::View,
-    param: crate::ui::SliderParam,
     /// Hit regions from the last render, so a click can be resolved against
     /// what is actually on screen rather than a freshly computed guess.
     hits: Vec<(crate::ui::layout::Rect, crate::ui::HitTarget)>,
-    track: Option<crate::ui::layout::TrackGeometry>,
-    /// ANC level track from the last render. `None` in every mode but ANC.
-    level_track: Option<crate::ui::layout::LevelTrack>,
+    /// Slider geometry from the last render. Empty while they take no input.
+    tracks: Vec<crate::ui::layout::TrackGeometry>,
     /// Render scale for the display the panel is on. Mouse coordinates arrive
     /// in physical pixels and `ui::layout` works in logical ones, so this is
     /// also the divisor for hit-testing.
     scale: f32,
     /// Value being dragged. Shown instead of the device's value until release,
     /// which is what makes one write per adjustment rather than twenty.
-    drag: Option<u8>,
+    drag: Option<(SliderParam, u8)>,
     /// Value released but not yet confirmed by the device, tagged with the
     /// parameter it belongs to. Held until the read-back arrives: dropping it at
     /// release made the knob snap back to the old value for the length of the
@@ -378,10 +376,8 @@ pub fn run_ui_with<F: FnOnce(isize)>(
                 panel_hwnd,
                 renderer,
                 view: View::Main,
-                param: SliderParam::GameChat,
                 hits: Vec::new(),
-                track: None,
-                level_track: None,
+                tracks: Vec::new(),
                 scale: 1.0,
                 drag: None,
                 pending_slider: None,
@@ -985,8 +981,8 @@ fn redraw_panel(ctx: &mut Ctx) {
     let state = state
         .with_pending_noise(ctx.pending_noise)
         .with_pending_eq(ctx.eq_drag.map(|(_, t)| t).or(ctx.pending_eq));
-    let preview = crate::ui::layout::slider_preview(ctx.param, ctx.drag, ctx.pending_slider);
-    let panel = ui::build(&state, ctx.view, ctx.param, preview);
+    let state = crate::ui::layout::with_sliders(state, ctx.drag, ctx.pending_slider);
+    let panel = ui::build(&state, ctx.view);
     ctx.scale = unsafe { dpi::window_scale(ctx.panel_hwnd) };
     let img = match renderer.render(&panel, ctx.scale) {
         Ok(i) => i,
@@ -998,8 +994,7 @@ fn redraw_panel(ctx: &mut Ctx) {
     // Keep the regions that match what is now on screen, so a click resolves
     // against the drawn layout rather than a recomputed one.
     ctx.hits = panel.hits.clone();
-    ctx.track = panel.track;
-    ctx.level_track = panel.level_track;
+    ctx.tracks = panel.tracks.clone();
     ctx.eq_graph = panel.eq_graph;
     ctx.output_ids = panel.output_ids.clone();
 
@@ -1097,28 +1092,24 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
             }
             redraw_panel(ctx);
         }
-        HitTarget::Switcher => {
-            ctx.param = ctx.param.other();
-            redraw_panel(ctx);
-        }
         HitTarget::MutePill => toggle_os_mute(ctx),
-        HitTarget::SliderTrack => {
-            if let Some(g) = ctx.track {
-                ctx.drag = Some(g.value_at(lx));
+        HitTarget::Slider(param) => {
+            if let Some(g) = ctx.tracks.iter().find(|g| g.param == param) {
+                ctx.drag = Some((param, g.value_at(lx)));
                 redraw_panel(ctx);
             }
+        }
+        HitTarget::OpenEq => {
+            ctx.view = View::Equalizer;
+            redraw_panel(ctx);
         }
         HitTarget::NoiseOff => set_noise_mode(ctx, NoiseMode::Off),
         HitTarget::NoiseAnc => set_noise_mode(ctx, NoiseMode::Anc),
         HitTarget::NoiseAmbient => set_noise_mode(ctx, NoiseMode::Ambient),
-        HitTarget::NoiseLevel => {
-            if let Some(t) = ctx.level_track {
-                send_noise(ctx, |n| NoiseControl {
-                    anc_level: t.level_at(lx),
-                    ..n
-                });
-            }
-        }
+        HitTarget::AncLevel(level) => send_noise(ctx, |n| NoiseControl {
+            anc_level: level,
+            ..n
+        }),
         HitTarget::AppearanceSystem => set_appearance(ctx, crate::ui::theme::Appearance::System),
         HitTarget::AppearanceDark => set_appearance(ctx, crate::ui::theme::Appearance::Dark),
         HitTarget::AppearanceLight => set_appearance(ctx, crate::ui::theme::Appearance::Light),
@@ -1294,13 +1285,13 @@ fn on_panel_drag(ctx: &mut Ctx, x: f32, y: f32) {
         }
         return;
     }
-    if ctx.drag.is_none() {
+    let Some((param, old)) = ctx.drag else { return };
+    let Some(g) = ctx.tracks.iter().find(|g| g.param == param) else {
         return;
-    }
-    let Some(g) = ctx.track else { return };
+    };
     let v = g.value_at(x / s - crate::ui::theme::SHADOW);
-    if ctx.drag != Some(v) {
-        ctx.drag = Some(v);
+    if old != v {
+        ctx.drag = Some((param, v));
         redraw_panel(ctx);
     }
 }
@@ -1317,8 +1308,10 @@ fn on_panel_release(ctx: &mut Ctx) {
         redraw_panel(ctx);
         return;
     }
-    let Some(v) = ctx.drag.take() else { return };
-    let cmd = match ctx.param {
+    let Some((param, v)) = ctx.drag.take() else {
+        return;
+    };
+    let cmd = match param {
         SliderParam::Sidetone => Command::SetSidetone(v),
         SliderParam::GameChat => Command::SetGameChat(v),
     };
@@ -1326,7 +1319,7 @@ fn on_panel_release(ctx: &mut Ctx) {
     // The drag is over, but the device has not answered yet. Keep drawing the
     // released value until it does; the read-back that follows every write
     // replaces it with whatever the device actually holds.
-    ctx.pending_slider = Some((ctx.param, v));
+    ctx.pending_slider = Some((param, v));
     redraw_panel(ctx);
 }
 

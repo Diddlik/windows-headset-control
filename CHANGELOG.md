@@ -16,6 +16,14 @@ All notable changes to this project are documented here. The format follows
   bands as a graph whose points drag. A failed EQ read leaves the other readings alone.
   The sequence was captured over the cable and is sent the same way through the dongle.
 
+### Changed
+
+- **Panel redesign** (`docs/design/redesign/`). New colours for dark, light and high
+  contrast. Battery and microphone are two tiles; the mic tile says who is muting (the
+  headset switch, Windows, or both). Game/Chat mix and sidetone are two sliders, not one
+  behind a switch. ANC level is four buttons. The EQ card shows a small curve and opens a
+  separate view with ten vertical band sliders. Settings are grouped.
+
 ## [0.2.0-alpha.6] - 2026-12-05
 
 ### Added

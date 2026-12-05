@@ -225,7 +225,7 @@ fn run_explain_output() {
 fn run_render_panel() {
     use headset_protocol::{NoiseControl, NoiseMode};
     use headset_tray::state::HeadsetState;
-    use headset_tray::ui::{self, layout::SliderParam, View};
+    use headset_tray::ui::{self, View};
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 
     let args: Vec<String> = std::env::args().skip(2).collect();
@@ -255,44 +255,29 @@ fn run_render_panel() {
         }),
     };
 
-    let mut cases: Vec<(&str, HeadsetState, View, SliderParam)> = Vec::new();
-    cases.push((
-        "live-gamechat-balanced",
-        base.clone(),
-        View::Main,
-        SliderParam::GameChat,
-    ));
+    let mut cases: Vec<(&str, HeadsetState, View)> = Vec::new();
+    cases.push(("live-gamechat-balanced", base.clone(), View::Main));
 
     let mut muted = base.clone();
     muted.mic_mute_os = Some(true);
-    cases.push((
-        "muted-gamechat-balanced",
-        muted.clone(),
-        View::Main,
-        SliderParam::GameChat,
-    ));
+    cases.push(("muted-gamechat-balanced", muted.clone(), View::Main));
 
     let mut gc17 = muted.clone();
     gc17.game_chat = Some(17);
-    cases.push(("muted-gamechat-17", gc17, View::Main, SliderParam::GameChat));
+    cases.push(("muted-gamechat-17", gc17, View::Main));
 
     let mut st0 = muted.clone();
     st0.sidetone = Some(0);
-    cases.push(("muted-sidetone-off", st0, View::Main, SliderParam::Sidetone));
+    cases.push(("muted-sidetone-off", st0, View::Main));
 
     let mut st14 = muted.clone();
     st14.sidetone = Some(14);
-    cases.push(("muted-sidetone-14", st14, View::Main, SliderParam::Sidetone));
+    cases.push(("muted-sidetone-14", st14, View::Main));
 
     let mut nowarn = base.clone();
     nowarn.warn_vendor_software = false;
     nowarn.sidetone = Some(14);
-    cases.push((
-        "live-sidetone-14-nobanner",
-        nowarn,
-        View::Main,
-        SliderParam::Sidetone,
-    ));
+    cases.push(("live-sidetone-14-nobanner", nowarn, View::Main));
 
     // The wedged dongle: the control channel is open and answering nothing, so
     // every proxied value is unknown and the header carries the remedy.
@@ -312,24 +297,14 @@ fn run_render_panel() {
         warn_vendor_software: false,
         dongle_silent: true,
     };
-    cases.push((
-        "dongle-not-responding",
-        silent,
-        View::Main,
-        SliderParam::GameChat,
-    ));
+    cases.push(("dongle-not-responding", silent, View::Main));
 
     let mut wired = base.clone();
     wired.product_id = Some(headset_device::WIRED_PRODUCT_ID);
     wired.charging = Some(true);
-    cases.push(("wired-charging", wired, View::Main, SliderParam::GameChat));
+    cases.push(("wired-charging", wired, View::Main));
 
-    cases.push((
-        "settings",
-        base.clone(),
-        View::Settings,
-        SliderParam::GameChat,
-    ));
+    cases.push(("settings", base.clone(), View::Settings));
 
     // The output picker. Its list comes from the machine this runs on, so the
     // rendered height varies with how many playback devices are attached --
@@ -339,12 +314,7 @@ fn run_render_panel() {
         ("output-picker-game", headset_tray::Slot::Game),
         ("output-picker-chat", headset_tray::Slot::Chat),
     ] {
-        cases.push((
-            name,
-            base.clone(),
-            View::Output(slot),
-            SliderParam::GameChat,
-        ));
+        cases.push((name, base.clone(), View::Output(slot)));
     }
 
     // The three noise modes, so the segment row and the dimmed level track can
@@ -355,7 +325,7 @@ fn run_render_panel() {
     ] {
         let mut s = base.clone();
         s.noise = Some(NoiseControl { mode, anc_level: 3 });
-        cases.push((name, s, View::Main, SliderParam::GameChat));
+        cases.push((name, s, View::Main));
     }
 
     let mut anc1 = base.clone();
@@ -363,31 +333,16 @@ fn run_render_panel() {
         mode: NoiseMode::Anc,
         anc_level: 1,
     });
-    cases.push(("live-noise-anc-1", anc1, View::Main, SliderParam::GameChat));
+    cases.push(("live-noise-anc-1", anc1, View::Main));
 
     // The high-contrast palette, so it can be diffed like every other state
     // rather than being taken on trust. Rendered from the same fixture as the
     // first case, so the two files differ only by palette.
-    cases.push((
-        "high-contrast",
-        base.clone(),
-        View::Main,
-        SliderParam::GameChat,
-    ));
+    cases.push(("high-contrast", base.clone(), View::Main));
 
     // The light palette, on both views.
-    cases.push((
-        "light-main",
-        base.clone(),
-        View::Main,
-        SliderParam::GameChat,
-    ));
-    cases.push((
-        "light-settings",
-        base.clone(),
-        View::Settings,
-        SliderParam::GameChat,
-    ));
+    cases.push(("light-main", base.clone(), View::Main));
+    cases.push(("light-settings", base.clone(), View::Settings));
 
     let mut off = base.clone();
     off.connected = Some(false);
@@ -396,7 +351,32 @@ fn run_render_panel() {
     off.game_chat = None;
     off.noise = None;
     off.mic_mute_hardware = None;
-    cases.push(("disconnected", off, View::Main, SliderParam::GameChat));
+    cases.push(("disconnected", off, View::Main));
+
+    // States from the redesign brief that the fixtures above do not cover.
+    let mut searching = base.clone();
+    searching.connected = None;
+    cases.push(("searching", searching, View::Main));
+
+    let mut low = base.clone();
+    low.battery = Some(12);
+    low.warn_vendor_software = false;
+    cases.push(("battery-low", low, View::Main));
+
+    for (name, hw, os) in [("mic-switch", true, false), ("mic-both", true, true)] {
+        let mut s = base.clone();
+        s.mic_mute_hardware = Some(hw);
+        s.mic_mute_os = Some(os);
+        cases.push((name, s, View::Main));
+    }
+
+    cases.push(("equalizer", base.clone(), View::Equalizer));
+    let mut slot5 = base.clone();
+    slot5.eq = Some(headset_protocol::EqTable {
+        slot: 5,
+        bands: [2, 1, 0, -2, -1, 1, 3, 4, 2, 0],
+    });
+    cases.push(("equalizer-slot5", slot5, View::Equalizer));
 
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -413,7 +393,7 @@ fn run_render_panel() {
     };
 
     let mut lines = Vec::new();
-    for (name, state, view, param) in cases {
+    for (name, state, view) in cases {
         if args.len() > 1 && !args[1..].iter().any(|a| a == name) {
             continue;
         }
@@ -428,7 +408,7 @@ fn run_render_panel() {
         } else {
             headset_tray::ui::theme::Which::Dark
         });
-        let panel = ui::build(&state, view, param, None);
+        let panel = ui::build(&state, view);
         match renderer.render(&panel, 1.0) {
             Ok(img) => {
                 let path = format!("{dir}\\{name}.png");

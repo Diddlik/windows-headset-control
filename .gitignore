@@ -11,3 +11,7 @@ signing.env
 
 # Local build/release output
 /dist/
+
+# USB captures may hold device serials; keep them local
+*.pcap
+*.pcapng

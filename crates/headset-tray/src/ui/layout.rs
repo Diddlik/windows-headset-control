@@ -1,8 +1,11 @@
 //! Panel layout and hit-testing. Pure: no OS access, no device, no window.
 //!
-//! Everything that decides *where* something is lives here, so tick spacing,
-//! value-to-position mapping and its inverse, and every clickable region can be
-//! tested without a GPU. `render` walks the primitive list and decides nothing.
+//! Everything that decides *where* something is lives here, so value-to-position
+//! mapping and its inverse, and every clickable region, can be tested without a
+//! GPU. `render` walks the primitive list and decides nothing.
+//!
+//! The arrangement follows `docs/design/redesign/` (Main, Equalizer, Settings
+//! and DevicePicker mockups).
 
 use headset_protocol::{
     EqTable, NoiseControl, NoiseMode, ANC_LEVEL_RANGE, BANDS_HZ, BAND_DB_RANGE, WRITE_SLOTS,
@@ -11,11 +14,6 @@ use headset_protocol::{
 use crate::output::{Problem, Slot};
 use crate::state::HeadsetState;
 use crate::ui::theme::*;
-
-/// The ANC level bounds come from the protocol crate rather than being restated
-/// here, so the panel cannot offer a level the encoder would refuse to send.
-const ANC_MIN: u8 = ANC_LEVEL_RANGE.0;
-const ANC_MAX: u8 = ANC_LEVEL_RANGE.1;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rect {
@@ -37,6 +35,9 @@ impl Rect {
     }
     pub fn bottom(&self) -> f32 {
         self.y + self.h
+    }
+    pub fn center_x(&self) -> f32 {
+        self.x + self.w / 2.0
     }
     pub fn center_y(&self) -> f32 {
         self.y + self.h / 2.0
@@ -68,7 +69,7 @@ pub enum Primitive {
         stroke: Option<Color>,
         stroke_w: f32,
     },
-    /// A soft radial fade, used for the knob glow.
+    /// A soft radial fade.
     Glow {
         cx: f32,
         cy: f32,
@@ -83,7 +84,7 @@ pub enum Primitive {
         w: f32,
         color: Color,
     },
-    /// Open or closed polyline. Icons are built from these.
+    /// Open or closed polyline. Icons and the EQ curve are built from these.
     Path {
         points: Vec<(f32, f32)>,
         closed: bool,
@@ -91,6 +92,7 @@ pub enum Primitive {
         stroke: Option<Color>,
         stroke_w: f32,
     },
+    /// Text, vertically centred in `rect` and wrapped to its width.
     Text {
         rect: Rect,
         text: String,
@@ -98,7 +100,7 @@ pub enum Primitive {
         weight: u32,
         color: Color,
         align: Align,
-        /// Extra spacing between characters, for the small tracked-out captions.
+        /// Extra spacing between characters, for the tracked-out captions.
         tracking: f32,
     },
 }
@@ -108,18 +110,14 @@ pub enum HitTarget {
     Gear,
     Back,
     MutePill,
-    Switcher,
-    SliderTrack,
+    /// One of the two sliders in the Sound card.
+    Slider(SliderParam),
     Refresh,
     ToggleStartup,
     ToggleWarning,
-    /// Turns the low-battery notification on or off.
     ToggleLowBattery,
-    /// Registers or releases the global hotkeys.
     ToggleHotkeys,
-    /// Turns the power-off output switch on or off.
     ToggleOutputSwitch,
-    /// Turns the game/chat split on or off.
     ToggleSplit,
     /// Opens the device picker, for one of the three choices.
     OpenOutputPicker(Slot),
@@ -129,13 +127,11 @@ pub enum HitTarget {
     /// actually drawn, so a device appearing or vanishing between the paint and
     /// the click cannot silently select a different one.
     OutputChoice(usize),
-    /// The three segments of the noise-mode row, in drawn order.
     NoiseOff,
     NoiseAnc,
     NoiseAmbient,
-    /// The ANC level track. Only present while the mode is ANC.
-    NoiseLevel,
-    /// The three segments of the Appearance row, in the Settings view.
+    /// One of the four ANC level buttons. Only present while the mode is ANC.
+    AncLevel(u8),
     AppearanceSystem,
     AppearanceDark,
     AppearanceLight,
@@ -143,13 +139,16 @@ pub enum HitTarget {
     Wheel(u8),
     /// One segment of the EQ preset row: the slot it makes active.
     EqPreset(u8),
-    /// The EQ band graph, live only while a writable slot is active.
+    /// Opens the Equalizer view.
+    OpenEq,
+    /// The band sliders, live only while a writable slot is active.
     EqBands,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum View {
     Main,
+    Equalizer,
     Settings,
     /// The output-device picker, reached from Settings. Carries which of the
     /// three choices is being made, because the list it draws is the same one
@@ -157,7 +156,7 @@ pub enum View {
     Output(Slot),
 }
 
-/// Which parameter the single slider is currently driving.
+/// The two sliders in the Sound card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SliderParam {
     Sidetone,
@@ -165,24 +164,14 @@ pub enum SliderParam {
 }
 
 impl SliderParam {
-    /// Inclusive maximum. One tick is drawn per selectable value, which is why
-    /// the game/chat track reads denser than the sidetone track.
+    /// Inclusive maximum.
     pub fn max(self) -> u8 {
         match self {
             SliderParam::Sidetone => 15,
             SliderParam::GameChat => 20,
         }
     }
-    pub fn ticks(self) -> usize {
-        self.max() as usize + 1
-    }
-    pub fn button_label(self) -> &'static str {
-        match self {
-            SliderParam::Sidetone => "Sidetone",
-            SliderParam::GameChat => "Game / Chat",
-        }
-    }
-    pub fn end_labels(self) -> [&'static str; 3] {
+    fn end_labels(self) -> [&'static str; 3] {
         match self {
             SliderParam::Sidetone => ["OFF", "", "MAX"],
             // Low values are game, high values are chat: verified by listening,
@@ -190,34 +179,37 @@ impl SliderParam {
             SliderParam::GameChat => ["GAME", "BALANCED", "CHAT"],
         }
     }
-    pub fn other(self) -> SliderParam {
+    fn device_value(self, s: &HeadsetState) -> Option<u8> {
         match self {
-            SliderParam::Sidetone => SliderParam::GameChat,
-            SliderParam::GameChat => SliderParam::Sidetone,
+            SliderParam::Sidetone => s.sidetone,
+            SliderParam::GameChat => s.game_chat,
         }
     }
 }
 
-/// Which value the slider should draw.
+/// The state to draw while a slider is held or a released value awaits its
+/// read-back.
 ///
-/// `drag` is a live drag in progress. `pending` is a value already committed to
-/// the device but not yet confirmed by the read-back that follows every write —
-/// it is tagged with the parameter it belongs to, because one slider serves two
-/// parameters and the switcher can be used while a write is in flight.
-///
-/// `None` means "use whatever the device reports". Returning `None` while a
-/// write is outstanding is what made the knob jump back to its old position on
-/// release and then forward again a beat later.
-pub fn slider_preview(
-    param: SliderParam,
-    drag: Option<u8>,
+/// `pending` is a value already sent but not yet confirmed; `drag` is the hand
+/// on the knob right now and wins over it. Each is tagged with its parameter,
+/// so a value never lands on the other slider. Dropping `pending` at release is
+/// what once made the knob jump back to its old position until the device
+/// answered.
+pub fn with_sliders(
+    mut state: HeadsetState,
+    drag: Option<(SliderParam, u8)>,
     pending: Option<(SliderParam, u8)>,
-) -> Option<u8> {
-    drag.or_else(|| pending.filter(|(p, _)| *p == param).map(|(_, v)| v))
+) -> HeadsetState {
+    for (param, v) in [pending, drag].into_iter().flatten() {
+        match param {
+            SliderParam::Sidetone => state.sidetone = Some(v),
+            SliderParam::GameChat => state.game_chat = Some(v),
+        }
+    }
+    state
 }
 
-/// The value text shown to the right of the switcher, exactly as the mockups
-/// render it.
+/// The value text beside a slider's label.
 pub fn format_value(param: SliderParam, value: Option<u8>) -> String {
     let Some(v) = value else {
         return "--".to_string();
@@ -238,43 +230,32 @@ pub fn format_value(param: SliderParam, value: Option<u8>) -> String {
     }
 }
 
-/// Which of the three end labels is highlighted, if any.
-fn active_end_label(param: SliderParam, value: Option<u8>) -> Option<usize> {
-    let v = value?;
-    Some(match param {
-        SliderParam::Sidetone => {
-            if v == 0 {
-                0
-            } else if v == param.max() {
-                2
-            } else {
-                return None;
-            }
-        }
-        SliderParam::GameChat => match v.cmp(&10) {
-            std::cmp::Ordering::Equal => 1,
-            std::cmp::Ordering::Less if v == 0 => 0,
-            std::cmp::Ordering::Greater if v == param.max() => 2,
-            _ => return None,
-        },
-    })
-}
-
 pub struct Panel {
     pub primitives: Vec<Primitive>,
     pub hits: Vec<(Rect, HitTarget)>,
     /// Panel height, excluding the shadow margin.
     pub height: f32,
-    /// Track geometry, retained so drag handling can map x back to a value.
-    pub track: Option<TrackGeometry>,
-    /// ANC level track, present only while the mode is ANC.
-    pub level_track: Option<LevelTrack>,
-    /// EQ band graph, present only while it accepts input.
+    /// Slider geometry, retained so drag handling can map x back to a value.
+    /// Empty while the sliders take no input.
+    pub tracks: Vec<TrackGeometry>,
+    /// EQ band sliders, present only while they accept input.
     pub eq_graph: Option<EqGraph>,
     /// Endpoint ids in the order they were drawn, so a
     /// [`HitTarget::OutputChoice`] resolves against this paint rather than a
     /// fresh enumeration. Empty in every view but [`View::Output`].
     pub output_ids: Vec<String>,
+}
+
+impl Panel {
+    pub fn hit(&self, px: f32, py: f32) -> Option<HitTarget> {
+        self.hits
+            .iter()
+            .find(|(r, _)| r.contains(px, py))
+            .map(|(_, t)| *t)
+    }
+    pub fn track(&self, param: SliderParam) -> Option<TrackGeometry> {
+        self.tracks.iter().copied().find(|t| t.param == param)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -285,32 +266,20 @@ pub struct TrackGeometry {
     pub param: SliderParam,
 }
 
-/// The ANC level track: four positions, numbered as the vendor UI numbers them.
-///
-/// Deliberately a separate type from [`TrackGeometry`], because its values start
-/// at 1 rather than 0 and nothing establishes which end is the stronger — the
-/// ends are labelled `1` and `4`, not `LOW` and `HIGH`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LevelTrack {
-    pub x0: f32,
-    pub x1: f32,
-    pub y: f32,
-}
-
-impl LevelTrack {
-    pub fn x_for(&self, level: u8) -> f32 {
-        let t = (level.clamp(ANC_MIN, ANC_MAX) - ANC_MIN) as f32 / (ANC_MAX - ANC_MIN) as f32;
-        self.x0 + (self.x1 - self.x0) * t
+impl TrackGeometry {
+    pub fn x_for(&self, value: u8) -> f32 {
+        let max = self.param.max() as f32;
+        self.x0 + (self.x1 - self.x0) * (value.min(self.param.max()) as f32 / max)
     }
-    /// Nearest level to a pointer position, clamped to the observed four.
-    pub fn level_at(&self, px: f32) -> u8 {
-        let span = (ANC_MAX - ANC_MIN) as f32;
+    /// Nearest value to a pointer position, clamped to the ends.
+    pub fn value_at(&self, px: f32) -> u8 {
+        let max = self.param.max() as f32;
         let t = ((px - self.x0) / (self.x1 - self.x0)).clamp(0.0, 1.0);
-        ANC_MIN + (t * span).round() as u8
+        (t * max).round() as u8
     }
 }
 
-/// The EQ band graph: ten columns, [`BAND_DB_RANGE`] from bottom to top.
+/// The EQ band sliders: ten columns, [`BAND_DB_RANGE`] from bottom to top.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EqGraph {
     pub x0: f32,
@@ -343,8 +312,7 @@ impl EqGraph {
     }
 }
 
-/// EQ slots 0-3 as the vendor UI names them. Standard is shortened on its
-/// segment, where the full word wraps; the caption row spells it out.
+/// EQ slots 0-3 as the vendor UI names them.
 pub const EQ_PRESETS: [&str; 4] = ["Standard", "Game", "Movie", "Music"];
 const EQ_SEGMENTS: [&str; 4] = ["STD", "GAME", "MOVIE", "MUSIC"];
 
@@ -356,6 +324,14 @@ pub fn format_eq(eq: Option<EqTable>) -> String {
             Some(name) => name.to_string(),
             None => format!("Slot {}", t.slot),
         },
+    }
+}
+
+fn band_label(hz: u32) -> String {
+    if hz >= 1000 {
+        format!("{}k", hz / 1000)
+    } else {
+        hz.to_string()
     }
 }
 
@@ -384,32 +360,108 @@ pub fn format_noise(noise: Option<NoiseControl>) -> String {
     }
 }
 
-impl TrackGeometry {
-    pub fn x_for(&self, value: u8) -> f32 {
-        let max = self.param.max() as f32;
-        self.x0 + (self.x1 - self.x0) * (value as f32 / max)
+/// Whether values on screen come from a headset that is answering. Anything
+/// else (starting up, off, a silent dongle) dims the controls.
+pub fn is_live(state: &HeadsetState) -> bool {
+    state.connected == Some(true) && !state.dongle_silent
+}
+
+/// The line under the mic state: who is muting, and what a click does.
+///
+/// The click only ever moves the Windows mute, because no software can move
+/// the headset's switch; naming the source is what makes that visible.
+pub fn mic_source(state: &HeadsetState) -> &'static str {
+    if !is_live(state) {
+        return "Not read";
     }
-    /// Nearest tick to a pointer position, clamped to the ends.
-    pub fn value_at(&self, px: f32) -> u8 {
-        let max = self.param.max() as f32;
-        let t = ((px - self.x0) / (self.x1 - self.x0)).clamp(0.0, 1.0);
-        (t * max).round() as u8
+    match (
+        state.mic_mute_hardware == Some(true),
+        state.mic_mute_os == Some(true),
+    ) {
+        (true, true) => "Headset switch and Windows",
+        (true, false) => "By the headset switch",
+        (false, true) => "In Windows · click to unmute",
+        (false, false) => "Click to mute in Windows",
     }
 }
 
-impl Panel {
-    pub fn hit(&self, px: f32, py: f32) -> Option<HitTarget> {
-        self.hits
-            .iter()
-            .find(|(r, _)| r.contains(px, py))
-            .map(|(_, t)| *t)
+/// Whether a click on the mic tile can change anything the user would see.
+///
+/// Muted by the switch alone, a click would only add a Windows mute under one
+/// that is already showing, so it is not offered. Muted by both, it clears the
+/// Windows half and the line beneath says what is left.
+fn mic_clickable(state: &HeadsetState) -> bool {
+    is_live(state) && !(state.mic_mute_hardware == Some(true) && state.mic_mute_os != Some(true))
+}
+
+/// The battery figure's colour: danger at or below the warning level unless
+/// charging, muted while unknown.
+pub fn battery_color(state: &HeadsetState, c: &Palette) -> Color {
+    match state.battery {
+        Some(b) if is_live(state) => {
+            if b <= crate::state::LOW_BATTERY && state.charging != Some(true) {
+                c.danger
+            } else {
+                c.text
+            }
+        }
+        _ => c.muted,
+    }
+}
+
+/// Rough Segoe UI advance width of one character, in em.
+fn glyph_em(c: char) -> f32 {
+    match c {
+        ' ' | '·' | 'i' | 'l' | 'I' | 'j' | '.' | ',' | ':' | ';' | '\'' | '!' | '|' => 0.27,
+        'f' | 't' | 'r' | '(' | ')' | '-' => 0.36,
+        'm' | 'w' | 'M' | 'W' | '%' => 0.82,
+        c if c.is_ascii_uppercase() => 0.62,
+        _ => 0.52,
+    }
+}
+
+/// Height of wrapped text, from a word wrap over estimated glyph widths.
+///
+/// DirectWrite does the real wrapping and centres text vertically in its box,
+/// so this only reserves the room. Close is good enough; the error it must
+/// avoid is reserving a whole extra line, which leaves text floating.
+fn text_h(s: &str, size: f32, width: f32) -> f32 {
+    let w = |t: &str| t.chars().map(glyph_em).sum::<f32>() * size;
+    let space = glyph_em(' ') * size;
+    let mut lines = 0;
+    for para in s.split('\n') {
+        lines += 1;
+        let mut x = 0.0;
+        for word in para.split(' ') {
+            let ww = w(word);
+            if x > 0.0 && x + space + ww > width {
+                lines += 1;
+                x = ww;
+            } else {
+                x += if x > 0.0 { space } else { 0.0 } + ww;
+            }
+        }
+    }
+    lines as f32 * (size * 1.4).ceil()
+}
+
+/// Shortens a single-line label to `max` characters.
+fn ellipsize(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        let mut out: String = s.chars().take(max - 1).collect();
+        out.push('…');
+        out
     }
 }
 
 struct Builder {
     p: Vec<Primitive>,
     hits: Vec<(Rect, HitTarget)>,
+    /// Draw content at the disabled opacity.
     dim: bool,
+    c: Palette,
 }
 
 impl Builder {
@@ -439,26 +491,64 @@ impl Builder {
             weight: W_SEMIBOLD,
             color,
             align,
-            tracking: 1.1,
+            tracking: CAPTION_TRACKING,
         });
     }
-    fn card(&mut self, rect: Rect, fill: Color, stroke: Color) {
+    fn rrect(&mut self, rect: Rect, radius: f32, fill: Option<Color>, stroke: Option<Color>) {
         self.p.push(Primitive::RoundRect {
             rect,
-            radius: CARD_RADIUS,
-            fill: Some(fill),
-            stroke: Some(stroke),
+            radius,
+            fill,
+            stroke,
             stroke_w: 1.0,
         });
+    }
+    fn card(&mut self, rect: Rect) {
+        self.rrect(rect, CARD_RADIUS, Some(self.c.card), Some(self.c.line));
+    }
+    fn hline(&mut self, x0: f32, x1: f32, y: f32, color: Color) {
+        self.p.push(Primitive::Line {
+            x0,
+            y0: y,
+            x1,
+            y1: y,
+            w: 1.0,
+            color,
+        });
+    }
+    /// A 3-on, 4-off dashed horizontal line, built from short segments.
+    fn dashed(&mut self, x0: f32, x1: f32, y: f32, color: Color) {
+        let mut x = x0;
+        while x < x1 {
+            self.hline(x, (x + 3.0).min(x1), y, color);
+            x += 7.0;
+        }
+    }
+    /// Caption on the left, current value on the right.
+    fn caption_row(&mut self, r: Rect, caption: &str, value: &str) {
+        let (muted, text) = (self.tint(self.c.muted), self.tint(self.c.text));
+        self.caption(r, caption, muted, Align::Left);
+        self.text(r, value, FS_BODY, W_SEMIBOLD, text, Align::Right);
+    }
+    /// Outline for a `seg` fill, needed only where `seg` is the background
+    /// colour (high contrast), or the control would have no visible edge.
+    fn seg_stroke(&self) -> Option<Color> {
+        (self.c.seg == self.c.bg).then(|| self.tint(self.c.line))
+    }
+    fn icon_button(&mut self, r: Rect, target: HitTarget) {
+        self.rrect(r, ICON_BTN_RADIUS, Some(self.c.seg), self.seg_stroke());
+        self.hits.push((r, target));
     }
 }
 
 /// Builds the panel for a given state.
-pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Option<u8>) -> Panel {
+pub fn build(state: &HeadsetState, view: View) -> Panel {
+    let live = is_live(state);
     let mut b = Builder {
         p: Vec::new(),
         hits: Vec::new(),
-        dim: state.connected == Some(false),
+        dim: false,
+        c: palette(),
     };
 
     // Panel background is drawn first and sized at the end, once the content
@@ -466,49 +556,48 @@ pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Opti
     b.p.push(Primitive::RoundRect {
         rect: Rect::new(0.0, 0.0, PANEL_W, 0.0),
         radius: PANEL_RADIUS,
-        fill: Some(bg_panel()),
-        stroke: None,
-        stroke_w: 0.0,
+        fill: Some(b.c.bg),
+        stroke: Some(b.c.line),
+        stroke_w: 1.0,
     });
 
-    let mut y = HEADER_TOP;
-    header(&mut b, state, view, &mut y);
-
-    let mut track = None;
-    let mut level_track = None;
+    let mut y = PAD;
+    let mut tracks = Vec::new();
     let mut eq_graph = None;
     let mut output_ids = Vec::new();
     match view {
-        View::Main => main_body(
-            &mut b,
-            state,
-            param,
-            preview,
-            &mut y,
-            &mut track,
-            &mut level_track,
-            &mut eq_graph,
-        ),
-        View::Settings => settings_body(&mut b, state, &mut y),
-        View::Output(slot) => output_body(&mut b, slot, &mut y, &mut output_ids),
+        View::Main => {
+            main_header(&mut b, state, &mut y);
+            main_body(&mut b, state, live, &mut y, &mut tracks);
+        }
+        View::Equalizer => {
+            sub_header(
+                &mut b,
+                "Equalizer",
+                None,
+                Some(&format_eq(state.eq)),
+                &mut y,
+            );
+            eq_body(&mut b, state, live, &mut y, &mut eq_graph);
+        }
+        View::Settings => {
+            sub_header(&mut b, "Settings", None, None, &mut y);
+            settings_body(&mut b, state, &mut y);
+        }
+        View::Output(slot) => {
+            sub_header(
+                &mut b,
+                slot_title(slot),
+                Some(slot_subtitle(slot)),
+                None,
+                &mut y,
+            );
+            output_body(&mut b, slot, &mut y, &mut output_ids);
+        }
     }
 
-    // Footer
-    y += GAP * 0.5;
-    let footer = Rect::new(MARGIN, y, CONTENT_W, FOOTER_H);
-    refresh_icon(&mut b, MARGIN + 9.0, footer.center_y());
-    b.text(
-        Rect::new(MARGIN + 22.0, y, CONTENT_W - 22.0, FOOTER_H),
-        "Refresh",
-        FS_BODY,
-        W_REGULAR,
-        text_muted(),
-        Align::Left,
-    );
-    b.hits.push((footer, HitTarget::Refresh));
-    y = footer.bottom() + 6.0;
-
-    let height = y;
+    // Every block leaves one GAP below itself; the last one gets the padding.
+    let height = y - GAP + PAD;
     if let Some(Primitive::RoundRect { rect, .. }) = b.p.first_mut() {
         rect.h = height;
     }
@@ -517,365 +606,800 @@ pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Opti
         primitives: b.p,
         hits: b.hits,
         height,
-        track,
-        level_track,
+        tracks,
         eq_graph,
         output_ids,
     }
 }
 
-fn header(b: &mut Builder, state: &HeadsetState, view: View, y: &mut f32) {
-    let connected = state.connected == Some(true);
-    let dot_color = if connected {
-        accent()
+// ----------------------------------------------------------------- headers ---
+
+fn main_header(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
+    let c = b.c;
+    // A silent dongle outranks the link state, because the link state is
+    // exactly what a silent dongle has stopped telling us. Reporting SEARCHING
+    // there is what made a wedge indistinguishable from a cold start.
+    let (dot, status) = if state.dongle_silent {
+        (c.warn, "NOT RESPONDING".to_string())
     } else {
-        text_secondary()
+        match state.connected {
+            Some(true) => (c.live, format!("CONNECTED · {}", state.link_type())),
+            Some(false) => (c.muted, "DISCONNECTED".to_string()),
+            None => (c.accent, "SEARCHING".to_string()),
+        }
     };
     b.p.push(Primitive::Circle {
-        cx: MARGIN + 4.0,
-        cy: *y + 11.0,
-        r: 4.0,
-        fill: Some(dot_color),
+        cx: PAD + 5.0,
+        cy: *y + ICON_BTN / 2.0,
+        r: 5.0,
+        fill: Some(dot),
         stroke: None,
         stroke_w: 0.0,
     });
-
+    let tw = CONTENT_W - 20.0 - ICON_BTN - 8.0;
     b.text(
-        Rect::new(MARGIN + 16.0, *y, CONTENT_W - 60.0, 20.0),
+        Rect::new(PAD + 20.0, *y + 1.0, tw, 20.0),
         &state.device_name(),
         FS_TITLE,
-        W_BOLD,
-        text_primary(),
+        W_SEMIBOLD,
+        c.text,
         Align::Left,
     );
-
-    // A silent dongle outranks the link state, because the link state is
-    // exactly what a silent dongle has stopped telling us. Reporting SEARCHING
-    // here is what made a wedge indistinguishable from a cold start.
-    let status = if state.dongle_silent {
-        // Short by necessity: this caption is letter-spaced and sits beside the
-        // gear button, so a remedy does not fit here without wrapping over the
-        // device name. The banner below carries it instead.
-        "NOT RESPONDING".to_string()
-    } else {
-        match state.connected {
-            Some(true) => format!("CONNECTED · {}", state.link_type()),
-            Some(false) => "DISCONNECTED".to_string(),
-            None => "SEARCHING".to_string(),
-        }
-    };
-    b.caption(
-        Rect::new(MARGIN + 16.0, *y + 22.0, CONTENT_W - 60.0, 14.0),
+    b.text(
+        Rect::new(PAD + 20.0, *y + 21.0, tw, 17.0),
         &status,
-        text_secondary(),
+        FS_SMALL,
+        W_REGULAR,
+        c.muted,
         Align::Left,
     );
-
-    // Gear / Back button, top right.
-    let btn = Rect::new(MARGIN + CONTENT_W - 30.0, *y - 2.0, 30.0, 30.0);
-    // Every view but the main one is somewhere you came from somewhere else, so
-    // the header button is Back in all of them. `on_panel_press` decides where
-    // back actually goes.
-    let active = view != View::Main;
-    b.p.push(Primitive::RoundRect {
-        rect: btn,
-        radius: BUTTON_RADIUS,
-        fill: Some(if active {
-            accent().with_alpha(0x33)
-        } else {
-            bg_button()
-        }),
-        stroke: Some(if active { accent() } else { border_card() }),
-        stroke_w: 1.0,
-    });
-    gear_icon(
-        b,
-        btn.x + 15.0,
-        btn.center_y(),
-        if active { accent() } else { text_muted() },
-    );
-    b.hits.push((
-        btn,
-        if active {
-            HitTarget::Back
-        } else {
-            HitTarget::Gear
-        },
-    ));
-
-    *y += HEADER_H;
+    let btn = Rect::new(PAD + CONTENT_W - ICON_BTN, *y, ICON_BTN, ICON_BTN);
+    b.icon_button(btn, HitTarget::Gear);
+    gear_icon(b, btn.center_x(), btn.center_y(), c.text);
+    *y = btn.bottom() + GAP;
 }
 
-#[allow(clippy::too_many_arguments)] // one out-slot per interactive region
-fn main_body(
+/// Back button, title, and either a subtitle under it or a value on the right.
+fn sub_header(
     b: &mut Builder,
-    state: &HeadsetState,
-    param: SliderParam,
-    preview: Option<u8>,
+    title: &str,
+    subtitle: Option<&str>,
+    right: Option<&str>,
     y: &mut f32,
-    track: &mut Option<TrackGeometry>,
-    level_track: &mut Option<LevelTrack>,
-    eq_graph: &mut Option<EqGraph>,
 ) {
-    // ---- status card -------------------------------------------------------
-    let card = Rect::new(MARGIN, *y, CONTENT_W, CARD_H);
-    b.card(card, bg_card(), border_card());
+    let c = b.c;
+    let btn = Rect::new(PAD, *y, ICON_BTN, ICON_BTN);
+    b.icon_button(btn, HitTarget::Back);
+    back_icon(b, btn.center_x(), btn.center_y(), c.text);
 
-    let bat_y = card.y + 24.0;
-    battery_icon(
-        b,
-        card.x + 18.0,
-        bat_y + 4.0,
-        state.battery,
-        b.tint(text_primary()),
-    );
-    let pct = state
-        .battery
-        .map(|v| format!("{v}%"))
-        .unwrap_or_else(|| "--".to_string());
-    b.text(
-        Rect::new(card.x + 52.0, bat_y - 10.0, 120.0, 26.0),
-        &pct,
-        FS_BATTERY,
-        W_BOLD,
-        b.tint(text_primary()),
-        Align::Left,
-    );
-    let charging = state.charging == Some(true) && state.pc_variant();
-    b.caption(
-        Rect::new(card.x + 53.0, bat_y + 16.0, 120.0, 14.0),
-        if charging { "CHARGING" } else { "BATTERY" },
-        b.tint(text_secondary()),
-        Align::Left,
-    );
-
-    // ---- mute pill ---------------------------------------------------------
-    let muted = state.effectively_muted();
-    let (pill_text, glyph_color) = match muted {
-        Some(true) => ("MUTED", state_muted()),
-        Some(false) => ("LIVE", state_live()),
-        None => ("--", text_secondary()),
-    };
-    // Wide enough for "MUTED" at this weight. Sized to the longest label rather
-    // than the shortest: at 86 px it wrapped to "MUTE / D".
-    let pill_w = 100.0;
-    let pill = Rect::new(card.right() - pill_w - 14.0, card.y + 18.0, pill_w, 34.0);
-    let hardware_locked = state.mic_mute_hardware == Some(true);
-    b.p.push(Primitive::RoundRect {
-        rect: pill,
-        radius: BUTTON_RADIUS,
-        fill: Some(bg_panel()),
-        stroke: Some(if muted == Some(true) {
-            accent()
-        } else {
-            border_card()
-        }),
-        stroke_w: 1.0,
-    });
-    mic_icon(
-        b,
-        pill.x + 18.0,
-        pill.center_y(),
-        glyph_color,
-        muted == Some(true),
-    );
-    b.text(
-        Rect::new(pill.x + 32.0, pill.y, pill.w - 40.0, pill.h),
-        pill_text,
-        FS_PILL,
-        W_SEMIBOLD,
-        b.tint(text_primary()),
-        Align::Left,
-    );
-    // A hardware-muted mic cannot be released from software, so the click is
-    // not offered rather than offered and ignored.
-    if !hardware_locked && !b.dim {
-        b.hits.push((pill, HitTarget::MutePill));
+    let x = btn.right() + 10.0;
+    let w = PAD + CONTENT_W - x;
+    match subtitle {
+        Some(sub) => {
+            b.text(
+                Rect::new(x, *y + 1.0, w, 20.0),
+                title,
+                FS_TITLE,
+                W_SEMIBOLD,
+                c.text,
+                Align::Left,
+            );
+            b.text(
+                Rect::new(x, *y + 21.0, w, 17.0),
+                sub,
+                FS_SMALL,
+                W_REGULAR,
+                c.muted,
+                Align::Left,
+            );
+        }
+        None => b.text(
+            Rect::new(x, *y, w, ICON_BTN),
+            title,
+            FS_TITLE,
+            W_SEMIBOLD,
+            c.text,
+            Align::Left,
+        ),
     }
-
-    *y = card.bottom() + GAP;
-
-    if hardware_locked {
+    if let Some(v) = right {
         b.text(
-            Rect::new(MARGIN, *y - 6.0, CONTENT_W, 16.0),
-            "Muted by the headset's own switch",
-            FS_CAPTION,
-            W_REGULAR,
-            text_secondary(),
+            Rect::new(x, *y, w, ICON_BTN),
+            v,
+            FS_BODY,
+            W_SEMIBOLD,
+            c.text,
             Align::Right,
         );
-        *y += 12.0;
     }
+    *y = btn.bottom() + GAP;
+}
 
-    // ---- switcher + value --------------------------------------------------
-    let sw = Rect::new(MARGIN, *y, SWITCHER_W, SWITCHER_H);
-    b.p.push(Primitive::RoundRect {
-        rect: sw,
-        radius: BUTTON_RADIUS,
-        fill: None,
-        stroke: Some(b.tint(accent())),
-        stroke_w: 1.5,
-    });
-    swap_icon(b, sw.x + 16.0, sw.center_y(), b.tint(accent()));
-    b.text(
-        Rect::new(sw.x + 28.0, sw.y, sw.w - 34.0, sw.h),
-        param.button_label(),
-        FS_BODY,
-        W_SEMIBOLD,
-        b.tint(text_primary()),
-        Align::Left,
-    );
-    if !b.dim {
-        b.hits.push((sw, HitTarget::Switcher));
-    }
+// -------------------------------------------------------------------- main ---
 
-    let value = preview.or(match param {
-        SliderParam::Sidetone => state.sidetone,
-        SliderParam::GameChat => state.game_chat,
-    });
-    b.text(
-        Rect::new(MARGIN, sw.y, CONTENT_W, SWITCHER_H),
-        &format_value(param, value),
-        FS_BODY,
-        W_SEMIBOLD,
-        b.tint(accent_text()),
-        Align::Right,
-    );
-
-    *y = sw.bottom() + 22.0;
-
-    // ---- slider ------------------------------------------------------------
-    // Measured dot centres run x 26..332 in the mockup, which includes the 8 px
-    // shadow margin; panel-local that is 18..324, one pixel inside the card
-    // edges at 17 and 325.
-    let tx0 = MARGIN + 1.0;
-    let tx1 = MARGIN + CONTENT_W - 1.0;
-    let ty = *y;
-    let geom = TrackGeometry {
-        x0: tx0,
-        x1: tx1,
-        y: ty,
-        param,
-    };
-
-    let filled_to = value.map(|v| geom.x_for(v));
-    b.p.push(Primitive::Line {
-        x0: tx0,
-        y0: ty,
-        x1: tx1,
-        y1: ty,
-        w: TRACK_LINE_W,
-        color: b.tint(track_inactive()),
-    });
-    if let Some(fx) = filled_to {
-        if fx > tx0 {
-            b.p.push(Primitive::Line {
-                x0: tx0,
-                y0: ty,
-                x1: fx,
-                y1: ty,
-                w: TRACK_LINE_W,
-                color: b.tint(accent()),
-            });
-        }
-    }
-    for i in 0..param.ticks() {
-        let x = geom.x_for(i as u8);
-        let active = filled_to.map(|fx| x <= fx + 0.5).unwrap_or(false);
-        b.p.push(Primitive::Circle {
-            cx: x,
-            cy: ty,
-            r: DOT_R,
-            fill: Some(b.tint(if active { accent() } else { track_inactive() })),
-            stroke: None,
-            stroke_w: 0.0,
-        });
-    }
-    if let Some(v) = value {
-        let kx = geom.x_for(v);
-        if !b.dim {
-            b.p.push(Primitive::Glow {
-                cx: kx,
-                cy: ty,
-                r: KNOB_GLOW_R,
-                color: accent().with_alpha(0x55),
-            });
-        }
-        b.p.push(Primitive::Circle {
-            cx: kx,
-            cy: ty,
-            r: KNOB_R,
-            fill: Some(b.tint(accent())),
-            stroke: None,
-            stroke_w: 0.0,
-        });
-    }
-    // Generous vertical hit area: the visible track is 2 px tall.
-    let hit = Rect::new(MARGIN, ty - 14.0, CONTENT_W, 28.0);
-    if !b.dim {
-        b.hits.push((hit, HitTarget::SliderTrack));
-    }
-    *track = Some(geom);
-
-    // End labels
-    let labels = param.end_labels();
-    let active_idx = active_end_label(param, value);
-    let label_y = ty + 14.0;
-    let aligns = [Align::Left, Align::Center, Align::Right];
-    for (i, text) in labels.iter().enumerate() {
-        if text.is_empty() {
-            continue;
-        }
-        let color = if active_idx == Some(i) {
-            accent_label()
-        } else {
-            text_secondary()
-        };
-        b.caption(
-            Rect::new(MARGIN, label_y, CONTENT_W, 14.0),
-            text,
-            b.tint(color),
-            aligns[i],
-        );
-    }
-    *y = label_y + 18.0 + GAP;
-
-    noise_section(b, state, y, level_track);
-    eq_section(b, state, y, eq_graph);
-
-    // ---- warning banner ----------------------------------------------------
-    // A silent dongle outranks the Synapse warning. A caution that something
+fn banner_text(state: &HeadsetState) -> Option<&'static str> {
+    // A silent dongle outranks the Synapse warning: a caution that something
     // may override these settings is noise when nothing can read or write them
     // at all, and only one banner fits.
-    let banner_text = if state.dongle_silent {
+    if state.dongle_silent {
         Some("Dongle not responding. Unplug it and plug it back in.")
     } else if state.warn_vendor_software {
         Some("Synapse is running and may override these settings.")
     } else {
         None
-    };
-    if let Some(message) = banner_text {
-        let banner = Rect::new(MARGIN, *y, CONTENT_W, BANNER_H);
-        b.card(banner, bg_banner(), border_banner());
-        warning_icon(b, banner.x + 18.0, banner.center_y(), text_muted());
-        b.text(
-            Rect::new(
-                banner.x + 32.0,
-                banner.y + 8.0,
-                banner.w - 44.0,
-                banner.h - 16.0,
-            ),
-            message,
-            FS_BODY - 1.0,
-            W_REGULAR,
-            text_muted(),
-            Align::Left,
-        );
-        *y = banner.bottom() + GAP * 0.5;
     }
 }
 
-/// What the Appearance row says beneath its title.
+fn main_body(
+    b: &mut Builder,
+    state: &HeadsetState,
+    live: bool,
+    y: &mut f32,
+    tracks: &mut Vec<TrackGeometry>,
+) {
+    let c = b.c;
+
+    // ---- warning banner ----------------------------------------------------
+    if let Some(msg) = banner_text(state) {
+        let tw = CONTENT_W - 40.0 - 12.0;
+        let th = text_h(msg, FS_BODY, tw);
+        let r = Rect::new(PAD, *y, CONTENT_W, th + 20.0);
+        b.rrect(r, 10.0, Some(c.warn_bg), Some(c.warn));
+        warning_icon(b, r.x + 21.0, r.y + 19.0, c.warn);
+        b.text(
+            Rect::new(r.x + 40.0, r.y + 10.0, tw, th),
+            msg,
+            FS_BODY,
+            W_REGULAR,
+            c.text,
+            Align::Left,
+        );
+        *y = r.bottom() + GAP;
+    }
+
+    status_tiles(b, state, live, y);
+
+    // Below the tiles, before anything is dimmed: this is the one fact a user
+    // with a silent mic needs, and the app cannot fix it for them.
+    if live && state.mic_mute_hardware == Some(true) {
+        let msg = "The switch on the headset mutes the mic. The app can only change \
+                   the Windows mute, so flip the switch to talk.";
+        let h = text_h(msg, FS_SMALL, CONTENT_W - 4.0);
+        b.text(
+            Rect::new(PAD + 2.0, *y - 4.0, CONTENT_W - 4.0, h),
+            msg,
+            FS_SMALL,
+            W_REGULAR,
+            c.muted,
+            Align::Left,
+        );
+        *y += h - 4.0 + GAP;
+    }
+
+    b.dim = !live;
+    sound_card(b, state, live, y, tracks);
+    noise_card(b, state, live, y);
+    eq_card(b, state, live, y);
+    b.dim = false;
+
+    // ---- footer ------------------------------------------------------------
+    let btn = Rect::new(PAD + CONTENT_W - 96.0, *y, 96.0, 36.0);
+    b.text(
+        Rect::new(PAD, *y, CONTENT_W - btn.w - 8.0, 36.0),
+        "All values come from the headset.\n-- means not read yet.",
+        FS_CAPTION,
+        W_REGULAR,
+        c.muted,
+        Align::Left,
+    );
+    b.rrect(btn, SEG_BTN_RADIUS, None, Some(c.line));
+    refresh_icon(b, btn.x + 20.0, btn.center_y(), c.text);
+    b.text(
+        Rect::new(btn.x + 34.0, btn.y, btn.w - 40.0, btn.h),
+        "Refresh",
+        FS_BODY,
+        W_REGULAR,
+        c.text,
+        Align::Left,
+    );
+    // Refresh works without the headset, so it is never dimmed or withheld.
+    b.hits.push((btn, HitTarget::Refresh));
+    *y = btn.bottom() + GAP;
+}
+
+/// Battery and microphone, side by side.
+fn status_tiles(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) {
+    let c = b.c;
+    let tw = (CONTENT_W - 8.0) / 2.0;
+    let th = 114.0;
+
+    // ---- battery -----------------------------------------------------------
+    let bat = Rect::new(PAD, *y, tw, th);
+    b.card(bat);
+    let charging = state.charging == Some(true) && state.pc_variant();
+    let ix = bat.x + CARD_PAD;
+    let iw = bat.w - 2.0 * CARD_PAD;
+    b.caption(
+        Rect::new(ix, bat.y + 12.0, iw, 14.0),
+        if charging { "CHARGING" } else { "BATTERY" },
+        c.muted,
+        Align::Left,
+    );
+    let pct = state.battery.filter(|_| live);
+    let color = battery_color(state, &c);
+    b.text(
+        Rect::new(ix, bat.y + 32.0, iw, 38.0),
+        &pct.map(|v| format!("{v}%"))
+            .unwrap_or_else(|| "--".to_string()),
+        FS_BATTERY,
+        W_SEMIBOLD,
+        color,
+        Align::Left,
+    );
+    let bar = Rect::new(ix, bat.bottom() - CARD_PAD - 6.0, iw, 6.0);
+    b.rrect(bar, 3.0, Some(c.seg), None);
+    if let Some(p) = pct {
+        let w = bar.w * p.min(100) as f32 / 100.0;
+        if w > 0.0 {
+            b.rrect(
+                Rect::new(bar.x, bar.y, w.max(6.0), bar.h),
+                3.0,
+                Some(color),
+                None,
+            );
+        }
+    }
+
+    // ---- microphone --------------------------------------------------------
+    let mic = Rect::new(bat.right() + 8.0, *y, tw, th);
+    let muted = state.effectively_muted().filter(|_| live);
+    let (fill, stroke) = if muted == Some(true) {
+        (c.danger_bg, c.danger)
+    } else {
+        (c.card, c.line)
+    };
+    b.rrect(mic, CARD_RADIUS, Some(fill), Some(stroke));
+    let ix = mic.x + CARD_PAD;
+    let iw = mic.w - 2.0 * CARD_PAD;
+    b.caption(
+        Rect::new(ix, mic.y + 12.0, iw, 14.0),
+        "MICROPHONE",
+        c.muted,
+        Align::Left,
+    );
+    let (label, color) = match muted {
+        Some(true) => ("Muted", c.danger),
+        Some(false) => ("Live", c.live),
+        None => ("--", c.muted),
+    };
+    let line = Rect::new(ix, mic.y + 32.0, iw, 32.0);
+    mic_icon(b, ix + 8.0, line.center_y(), color, muted == Some(true));
+    b.text(
+        Rect::new(ix + 22.0, line.y, iw - 22.0, line.h),
+        label,
+        FS_MIC,
+        W_SEMIBOLD,
+        color,
+        Align::Left,
+    );
+    b.text(
+        Rect::new(ix, mic.y + 68.0, iw, 34.0),
+        mic_source(state),
+        FS_SMALL,
+        W_REGULAR,
+        c.muted,
+        Align::Left,
+    );
+    if mic_clickable(state) {
+        b.hits.push((mic, HitTarget::MutePill));
+    }
+
+    *y = bat.bottom() + GAP;
+}
+
+/// Game/Chat mix and sidetone, each with its own slider.
+fn sound_card(
+    b: &mut Builder,
+    state: &HeadsetState,
+    live: bool,
+    y: &mut f32,
+    tracks: &mut Vec<TrackGeometry>,
+) {
+    let card = Rect::new(PAD, *y, CONTENT_W, 190.0);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+    let iw = card.w - 2.0 * CARD_PAD;
+    let muted = b.tint(b.c.muted);
+    b.caption(
+        Rect::new(ix, card.y + 12.0, iw, 14.0),
+        "SOUND",
+        muted,
+        Align::Left,
+    );
+    let mut sy = card.y + 38.0;
+    for (param, label, hint) in [
+        (SliderParam::GameChat, "Game / Chat mix", None),
+        (
+            SliderParam::Sidetone,
+            "Sidetone",
+            Some("· hear your own voice"),
+        ),
+    ] {
+        slider(b, state, live, param, label, hint, ix, iw, &mut sy, tracks);
+    }
+    *y = card.bottom() + GAP;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slider(
+    b: &mut Builder,
+    state: &HeadsetState,
+    live: bool,
+    param: SliderParam,
+    label: &str,
+    hint: Option<&str>,
+    ix: f32,
+    iw: f32,
+    sy: &mut f32,
+    tracks: &mut Vec<TrackGeometry>,
+) {
+    let (text, muted, accent, line) = (
+        b.tint(b.c.text),
+        b.tint(b.c.muted),
+        b.tint(b.c.accent),
+        b.tint(b.c.line),
+    );
+    let value = param.device_value(state).filter(|_| live);
+
+    // ---- label row ---------------------------------------------------------
+    let row = Rect::new(ix, *sy, iw, 18.0);
+    b.text(row, label, FS_BODY, W_REGULAR, text, Align::Left);
+    if let Some(h) = hint {
+        // Placed after "Sidetone" by its measured width at this size.
+        b.text(
+            Rect::new(ix + 55.0, row.y, iw - 120.0, row.h),
+            h,
+            FS_BODY,
+            W_REGULAR,
+            muted,
+            Align::Left,
+        );
+    }
+    b.text(
+        row,
+        &format_value(param, value),
+        FS_BODY,
+        W_SEMIBOLD,
+        text,
+        Align::Right,
+    );
+    *sy += 22.0;
+
+    // ---- track -------------------------------------------------------------
+    let cy = *sy + 12.0;
+    let g = TrackGeometry {
+        x0: ix + SLIDER_KNOB_R,
+        x1: ix + iw - SLIDER_KNOB_R,
+        y: cy,
+        param,
+    };
+    let track = Rect::new(ix, cy - SLIDER_TRACK_H / 2.0, iw, SLIDER_TRACK_H);
+    b.rrect(track, SLIDER_TRACK_H / 2.0, Some(line), None);
+    if let Some(v) = value {
+        let kx = g.x_for(v);
+        b.rrect(
+            Rect::new(ix, track.y, kx - ix, track.h),
+            SLIDER_TRACK_H / 2.0,
+            Some(accent),
+            None,
+        );
+        b.p.push(Primitive::Circle {
+            cx: kx,
+            cy,
+            r: SLIDER_KNOB_R,
+            fill: Some(accent),
+            stroke: Some(b.c.card),
+            stroke_w: 2.0,
+        });
+    }
+    if live {
+        b.hits.push((
+            Rect::new(ix - 4.0, *sy, iw + 8.0, 24.0),
+            HitTarget::Slider(param),
+        ));
+        tracks.push(g);
+    }
+    *sy += 28.0;
+
+    // ---- end labels --------------------------------------------------------
+    let labels = Rect::new(ix, *sy, iw, 14.0);
+    for (text, align) in
+        param
+            .end_labels()
+            .into_iter()
+            .zip([Align::Left, Align::Center, Align::Right])
+    {
+        if !text.is_empty() {
+            b.text(labels, text, FS_CAPTION, W_REGULAR, muted, align);
+        }
+    }
+    *sy += 14.0 + 12.0;
+}
+
+/// A row of segments, the active one filled with the accent.
+fn segmented(
+    b: &mut Builder,
+    row: Rect,
+    segments: &[(&str, HitTarget)],
+    active: Option<usize>,
+    size: f32,
+    enabled: bool,
+) {
+    let seg = b.tint(b.c.seg);
+    b.rrect(row, SEG_RADIUS, Some(seg), b.seg_stroke());
+    let n = segments.len() as f32;
+    let w = (row.w - 2.0 * SEG_PAD - (n - 1.0) * 2.0) / n;
+    for (i, (label, target)) in segments.iter().enumerate() {
+        let r = Rect::new(
+            row.x + SEG_PAD + i as f32 * (w + 2.0),
+            row.y + SEG_PAD,
+            w,
+            row.h - 2.0 * SEG_PAD,
+        );
+        let on = active == Some(i);
+        if on {
+            let accent = b.tint(b.c.accent);
+            b.rrect(r, SEG_BTN_RADIUS, Some(accent), None);
+        }
+        let (color, weight) = if on {
+            (b.c.on_accent, W_SEMIBOLD)
+        } else {
+            (b.c.text, W_REGULAR)
+        };
+        let color = b.tint(color);
+        b.text(r, label, size, weight, color, Align::Center);
+        if enabled {
+            b.hits.push((r, *target));
+        }
+    }
+}
+
+/// Mode segments and the four ANC level buttons.
+///
+/// The level buttons are drawn in every recognised mode, dimmed outside ANC:
+/// the device retains the level and lands on it when ANC comes back, so
+/// hiding it would claim the level is unknown while the device reports it.
+fn noise_card(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) {
+    let noise = state.noise.filter(|_| live);
+    let active = active_noise_segment(noise);
+    let anc = noise.is_some_and(|n| n.mode == NoiseMode::Anc);
+    let hint = active.is_some() && !anc;
+
+    let h = 12.0 + 16.0 + 10.0 + 40.0 + 10.0 + 32.0 + if hint { 20.0 } else { 0.0 } + 12.0;
+    let card = Rect::new(PAD, *y, CONTENT_W, h);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+    let iw = card.w - 2.0 * CARD_PAD;
+    b.caption_row(
+        Rect::new(ix, card.y + 12.0, iw, 16.0),
+        "NOISE CONTROL",
+        &format_noise(noise),
+    );
+    segmented(
+        b,
+        Rect::new(ix, card.y + 38.0, iw, SEG_BTN_H + 2.0 * SEG_PAD),
+        &[
+            ("Off", HitTarget::NoiseOff),
+            ("ANC", HitTarget::NoiseAnc),
+            ("Ambient", HitTarget::NoiseAmbient),
+        ],
+        active,
+        FS_BODY,
+        live,
+    );
+
+    // ---- ANC level ---------------------------------------------------------
+    let ry = card.y + 88.0;
+    let c = b.c;
+    let shade = |col: Color| {
+        if anc {
+            col
+        } else {
+            col.with_alpha(DISABLED_ALPHA)
+        }
+    };
+    b.text(
+        Rect::new(ix, ry, 64.0, 32.0),
+        "ANC level",
+        FS_BODY,
+        W_REGULAR,
+        shade(c.text),
+        Align::Left,
+    );
+    // An unrecognised mode byte lights nothing: byte 1's meaning is only
+    // established alongside the three observed modes.
+    let level = noise.filter(|_| active.is_some()).map(|n| n.anc_level);
+    let bx = ix + 74.0;
+    let bw = (iw - 74.0 - 3.0 * 4.0) / 4.0;
+    for (i, l) in (ANC_LEVEL_RANGE.0..=ANC_LEVEL_RANGE.1).enumerate() {
+        let r = Rect::new(bx + i as f32 * (bw + 4.0), ry, bw, 32.0);
+        let on = level == Some(l);
+        b.rrect(
+            r,
+            SEG_BTN_RADIUS,
+            on.then_some(shade(c.accent)),
+            Some(shade(c.line)),
+        );
+        // The vendor UI's own numbers. Nothing observed establishes which end
+        // is the stronger cancellation, so they are not called low and high.
+        b.text(
+            r,
+            &l.to_string(),
+            FS_BODY,
+            if on { W_SEMIBOLD } else { W_REGULAR },
+            shade(if on { c.on_accent } else { c.text }),
+            Align::Center,
+        );
+        if anc {
+            b.hits.push((r, HitTarget::AncLevel(l)));
+        }
+    }
+    if hint {
+        b.text(
+            Rect::new(ix, ry + 38.0, iw, 14.0),
+            "Kept by the headset for when ANC is on again.",
+            FS_CAPTION,
+            W_REGULAR,
+            c.muted,
+            Align::Left,
+        );
+    }
+    *y = card.bottom() + GAP;
+}
+
+/// Preset segments, a small curve of the active preset, and the way into the
+/// band editor.
+fn eq_card(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) {
+    let eq = state.eq.filter(|_| live);
+    let card = Rect::new(PAD, *y, CONTENT_W, 202.0);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+    let iw = card.w - 2.0 * CARD_PAD;
+    b.caption_row(
+        Rect::new(ix, card.y + 12.0, iw, 16.0),
+        "EQUALIZER",
+        &format_eq(eq),
+    );
+    eq_presets(
+        b,
+        Rect::new(ix, card.y + 38.0, iw, SEG_BTN_H + 2.0 * SEG_PAD),
+        eq,
+        live,
+    );
+
+    // ---- mini curve --------------------------------------------------------
+    let area = Rect::new(ix, card.y + 88.0, iw, 56.0);
+    let mid = area.center_y();
+    let line = b.tint(b.c.line);
+    b.dashed(area.x, area.right(), mid, line);
+    if let Some(t) = eq {
+        let step = (area.w - 8.0) / (BANDS_HZ.len() - 1) as f32;
+        let points = t
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(i, db)| (area.x + 4.0 + i as f32 * step, mid - *db as f32 * 4.0))
+            .collect();
+        let accent = b.tint(b.c.accent);
+        b.p.push(Primitive::Path {
+            points,
+            closed: false,
+            fill: None,
+            stroke: Some(accent),
+            stroke_w: 2.0,
+        });
+    }
+
+    // ---- link --------------------------------------------------------------
+    let link = Rect::new(ix, card.y + 154.0, iw, 36.0);
+    let (seg, text, muted) = (b.tint(b.c.seg), b.tint(b.c.text), b.tint(b.c.muted));
+    b.rrect(link, SEG_BTN_RADIUS, Some(seg), b.seg_stroke());
+    b.text(
+        Rect::new(link.x + 10.0, link.y, link.w - 30.0, link.h),
+        "Edit the 10 bands",
+        FS_BODY,
+        W_REGULAR,
+        text,
+        Align::Left,
+    );
+    chevron_icon(b, link.right() - 14.0, link.center_y(), muted);
+    if live {
+        b.hits.push((link, HitTarget::OpenEq));
+    }
+    *y = card.bottom() + GAP;
+}
+
+fn eq_presets(b: &mut Builder, row: Rect, eq: Option<EqTable>, live: bool) {
+    let segments: Vec<(&str, HitTarget)> = EQ_SEGMENTS
+        .iter()
+        .zip(0u8..)
+        .map(|(n, s)| (*n, HitTarget::EqPreset(s)))
+        .collect();
+    // Slots 4 to 8 light no segment: none of the four names them.
+    let active = eq
+        .map(|t| t.slot as usize)
+        .filter(|s| *s < EQ_SEGMENTS.len());
+    segmented(b, row, &segments, active, FS_SMALL, live);
+}
+
+// --------------------------------------------------------------- equalizer ---
+
+fn eq_body(
+    b: &mut Builder,
+    state: &HeadsetState,
+    live: bool,
+    y: &mut f32,
+    eq_graph: &mut Option<EqGraph>,
+) {
+    let c = b.c;
+    let eq = state.eq.filter(|_| live);
+    b.dim = !live;
+    eq_presets(
+        b,
+        Rect::new(PAD, *y, CONTENT_W, SEG_BTN_H + 2.0 * SEG_PAD),
+        eq,
+        live,
+    );
+    *y += SEG_BTN_H + 2.0 * SEG_PAD + GAP;
+
+    let writable = eq.is_some_and(|t| WRITE_SLOTS.contains(&t.slot));
+    if let Some(t) = eq.filter(|_| !writable) {
+        let msg = format!(
+            "Slot {} is active. It was set in Synapse. This app can show it but not \
+             change it. Pick a preset above to edit bands.",
+            t.slot
+        );
+        let th = text_h(&msg, FS_SMALL, CONTENT_W - 24.0);
+        let r = Rect::new(PAD, *y, CONTENT_W, th + 20.0);
+        b.rrect(r, 10.0, None, Some(c.line));
+        b.text(
+            Rect::new(r.x + 12.0, r.y + 10.0, r.w - 24.0, th),
+            &msg,
+            FS_SMALL,
+            W_REGULAR,
+            c.muted,
+            Align::Left,
+        );
+        *y = r.bottom() + GAP;
+    }
+
+    // ---- band card ---------------------------------------------------------
+    let card = Rect::new(PAD, *y, CONTENT_W, 248.0);
+    b.card(card);
+    let ix = card.x + 6.0;
+    let iw = card.w - 12.0;
+    let muted = b.tint(c.muted);
+    let head = Rect::new(ix + 6.0, card.y + 12.0, iw - 12.0, 14.0);
+    b.text(head, "BANDS", FS_CAPTION, W_REGULAR, muted, Align::Left);
+    b.text(
+        head,
+        "−6 … +6 dB",
+        FS_CAPTION,
+        W_REGULAR,
+        muted,
+        Align::Right,
+    );
+
+    let col = iw / BANDS_HZ.len() as f32;
+    let vy = card.y + 34.0;
+    let sy = vy + 22.0;
+    let g = EqGraph {
+        x0: ix + col / 2.0,
+        x1: ix + col * (BANDS_HZ.len() as f32 - 0.5),
+        top: sy + 8.0,
+        bottom: sy + 152.0,
+    };
+    // Read-only slots are drawn but faded, so they do not look draggable.
+    let shade = |col: Color| {
+        if writable && live {
+            col
+        } else {
+            col.with_alpha(DISABLED_ALPHA)
+        }
+    };
+    let line = b.tint(c.line);
+    b.hline(ix, ix + iw, g.top, line);
+    b.hline(ix, ix + iw, g.bottom, line);
+    b.dashed(ix, ix + iw, g.y_for(0), c.muted.with_alpha(0x99));
+
+    for (i, hz) in BANDS_HZ.iter().enumerate() {
+        let x = g.x_for(i);
+        b.rrect(
+            Rect::new(x - 2.0, g.top, 4.0, g.bottom - g.top),
+            2.0,
+            Some(shade(c.line)),
+            None,
+        );
+        b.text(
+            Rect::new(x - col / 2.0, sy + 166.0, col, 14.0),
+            &band_label(*hz),
+            FS_CAPTION,
+            W_REGULAR,
+            muted,
+            Align::Center,
+        );
+    }
+    if let Some(t) = eq {
+        let points: Vec<(f32, f32)> = t
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(i, db)| (g.x_for(i), g.y_for(*db)))
+            .collect();
+        b.p.push(Primitive::Path {
+            points: points.clone(),
+            closed: false,
+            fill: None,
+            stroke: Some(shade(c.accent).with_alpha(0x8C)),
+            stroke_w: 2.0,
+        });
+        let zero = g.y_for(0);
+        for ((x, py), db) in points.into_iter().zip(t.bands) {
+            b.rrect(
+                Rect::new(x - 2.0, py.min(zero), 4.0, (py - zero).abs()),
+                2.0,
+                Some(shade(c.accent)),
+                None,
+            );
+            b.p.push(Primitive::Circle {
+                cx: x,
+                cy: py,
+                r: 7.0,
+                fill: Some(shade(c.accent)),
+                stroke: Some(c.card),
+                stroke_w: 2.0,
+            });
+            let label = if db > 0 {
+                format!("+{db}")
+            } else {
+                db.to_string()
+            };
+            b.text(
+                Rect::new(x - col / 2.0, vy, col, 16.0),
+                &label,
+                FS_CAPTION,
+                W_SEMIBOLD,
+                b.tint(c.text),
+                Align::Center,
+            );
+        }
+    }
+    if writable {
+        b.hits
+            .push((Rect::new(ix, sy, iw, 160.0), HitTarget::EqBands));
+        *eq_graph = Some(g);
+    }
+    b.dim = false;
+    *y = card.bottom() + GAP;
+
+    let help = "Drag a band and let go to send it. The headset stores each preset \
+                itself, so your changes stay without the app. Slots 4–8 can be read \
+                here but not written.";
+    let h = text_h(help, FS_SMALL, CONTENT_W);
+    b.text(
+        Rect::new(PAD, *y, CONTENT_W, h),
+        help,
+        FS_SMALL,
+        W_REGULAR,
+        c.muted,
+        Align::Left,
+    );
+    *y += h + GAP;
+}
+
+// ---------------------------------------------------------------- settings ---
+
+/// What the Appearance card says above its segments.
 ///
 /// `System` names the theme it actually resolved to, so `AUTO` is not a black
 /// box on a machine whose Windows is dark.
@@ -894,424 +1418,54 @@ pub fn appearance_subtitle(a: Appearance) -> String {
     }
 }
 
-/// A row of segments, the active one filled with the accent.
-///
-/// Shared by the noise mode row and the Appearance row deliberately: the panel
-/// teaches this pattern once and a second use costs the user nothing to learn.
-/// Two copies would drift.
-fn segmented(b: &mut Builder, row: Rect, segments: &[(&str, HitTarget)], active: Option<usize>) {
-    b.card(row, bg_card(), border_card());
-    let seg_w = row.w / segments.len() as f32;
-
-    for (i, (label, target)) in segments.iter().enumerate() {
-        let seg = Rect::new(row.x + seg_w * i as f32, row.y, seg_w, row.h);
-        let is_active = active == Some(i);
-        if is_active {
-            // Inset so the fill sits inside the container's border rather than
-            // doubling it.
-            let fill = Rect::new(seg.x + 2.0, seg.y + 2.0, seg.w - 4.0, seg.h - 4.0);
-            b.p.push(Primitive::RoundRect {
-                rect: fill,
-                radius: BUTTON_RADIUS,
-                fill: Some(b.tint(accent().with_alpha(0x33))),
-                stroke: Some(b.tint(accent())),
-                stroke_w: 1.5,
-            });
-        }
-        b.caption(
-            Rect::new(seg.x, seg.y, seg.w, seg.h),
-            label,
-            b.tint(if is_active {
-                accent_label()
-            } else {
-                text_secondary()
-            }),
-            Align::Center,
-        );
-        if !b.dim {
-            b.hits.push((seg, *target));
-        }
-    }
-}
-
-/// The noise-control block: a caption row, a three-segment mode row, and the
-/// ANC level track.
-///
-/// The level track is drawn in every mode but only hit-tests in ANC, so
-/// switching modes does not change the panel's height and make it jump. That is
-/// the same reasoning the disconnected state uses.
-fn noise_section(
-    b: &mut Builder,
-    state: &HeadsetState,
-    y: &mut f32,
-    level_track: &mut Option<LevelTrack>,
-) {
-    let noise = state.noise;
-    let active = active_noise_segment(noise);
-
-    // ---- caption + current state ------------------------------------------
-    b.caption(
-        Rect::new(MARGIN, *y, CONTENT_W, 14.0),
-        "NOISE CONTROL",
-        b.tint(text_secondary()),
-        Align::Left,
-    );
-    b.text(
-        Rect::new(MARGIN, *y - 3.0, CONTENT_W, 16.0),
-        &format_noise(noise),
-        FS_BODY,
-        W_SEMIBOLD,
-        b.tint(accent_text()),
-        Align::Right,
-    );
-    *y += 22.0;
-
-    // ---- three-segment mode row -------------------------------------------
-    let row = Rect::new(MARGIN, *y, CONTENT_W, SEGMENT_H);
-    segmented(
-        b,
-        row,
-        &[
-            ("OFF", HitTarget::NoiseOff),
-            ("ANC", HitTarget::NoiseAnc),
-            ("AMBIENT", HitTarget::NoiseAmbient),
-        ],
-        active,
-    );
-    *y = row.bottom() + 20.0;
-
-    // ---- ANC level track ---------------------------------------------------
-    // Live only in ANC. In any other mode the level is retained by the device
-    // but does nothing, so it is shown dimmed rather than hidden or removed.
-    let live = noise.map(|n| n.mode == NoiseMode::Anc).unwrap_or(false) && !b.dim;
-    let shade = |c: Color| {
-        if live {
-            c
-        } else {
-            c.with_alpha(DISABLED_ALPHA)
-        }
-    };
-
-    let t = LevelTrack {
-        x0: MARGIN + 1.0,
-        x1: MARGIN + CONTENT_W - 1.0,
-        y: *y,
-    };
-    // Drawn in every named mode, not just ANC: the device retains byte 1 while
-    // off and while in ambient, and lands on it when ANC comes back. Hiding it
-    // would claim the level is unknown while the device is reporting it. An
-    // unrecognised mode byte gets nothing, because byte 1's meaning is only
-    // established alongside the three modes that were observed.
-    let level = noise
-        .filter(|n| active_noise_segment(Some(*n)).is_some())
-        .map(|n| n.anc_level);
-    let filled_to = level.map(|l| t.x_for(l));
-
-    b.p.push(Primitive::Line {
-        x0: t.x0,
-        y0: t.y,
-        x1: t.x1,
-        y1: t.y,
-        w: TRACK_LINE_W,
-        color: shade(track_inactive()),
-    });
-    if let Some(fx) = filled_to {
-        if fx > t.x0 {
-            b.p.push(Primitive::Line {
-                x0: t.x0,
-                y0: t.y,
-                x1: fx,
-                y1: t.y,
-                w: TRACK_LINE_W,
-                color: shade(accent()),
-            });
-        }
-    }
-    for l in ANC_MIN..=ANC_MAX {
-        let x = t.x_for(l);
-        let on = filled_to.map(|fx| x <= fx + 0.5).unwrap_or(false);
-        b.p.push(Primitive::Circle {
-            cx: x,
-            cy: t.y,
-            r: DOT_R,
-            fill: Some(shade(if on { accent() } else { track_inactive() })),
-            stroke: None,
-            stroke_w: 0.0,
-        });
-    }
-    if let Some(l) = level {
-        let kx = t.x_for(l);
-        if live {
-            b.p.push(Primitive::Glow {
-                cx: kx,
-                cy: t.y,
-                r: KNOB_GLOW_R,
-                color: accent().with_alpha(0x55),
-            });
-        }
-        b.p.push(Primitive::Circle {
-            cx: kx,
-            cy: t.y,
-            r: KNOB_R,
-            fill: Some(shade(accent())),
-            stroke: None,
-            stroke_w: 0.0,
-        });
-    }
-    if live {
-        b.hits.push((
-            Rect::new(MARGIN, t.y - 14.0, CONTENT_W, 28.0),
-            HitTarget::NoiseLevel,
-        ));
-        *level_track = Some(t);
-    }
-
-    // End labels are the vendor UI's own numbers. Nothing observed establishes
-    // which end is the stronger cancellation, so they are not labelled LOW/HIGH.
-    let label_y = t.y + 14.0;
-    for (l, align) in [(ANC_MIN, Align::Left), (ANC_MAX, Align::Right)] {
-        b.caption(
-            Rect::new(MARGIN, label_y, CONTENT_W, 14.0),
-            &l.to_string(),
-            shade(if level == Some(l) {
-                accent_label()
-            } else {
-                text_secondary()
-            }),
-            align,
-        );
-    }
-    *y = label_y + 18.0 + GAP;
-}
-
-/// The EQ block: a caption row, the four preset segments, and the band graph
-/// of the active slot, drawn the way the vendor UI draws it.
-fn eq_section(b: &mut Builder, state: &HeadsetState, y: &mut f32, eq_graph: &mut Option<EqGraph>) {
-    let eq = state.eq;
-    b.caption(
-        Rect::new(MARGIN, *y, CONTENT_W, 14.0),
-        "EQUALIZER",
-        b.tint(text_secondary()),
-        Align::Left,
-    );
-    b.text(
-        Rect::new(MARGIN, *y - 3.0, CONTENT_W, 16.0),
-        &format_eq(eq),
-        FS_BODY,
-        W_SEMIBOLD,
-        b.tint(accent_text()),
-        Align::Right,
-    );
-    *y += 22.0;
-
-    let row = Rect::new(MARGIN, *y, CONTENT_W, SEGMENT_H);
-    let segments: Vec<(&str, HitTarget)> = EQ_SEGMENTS
-        .iter()
-        .zip(0u8..)
-        .map(|(n, s)| (*n, HitTarget::EqPreset(s)))
-        .collect();
-    segmented(
-        b,
-        row,
-        &segments,
-        eq.map(|t| t.slot as usize)
-            .filter(|s| *s < EQ_SEGMENTS.len()),
-    );
-    *y = row.bottom() + 14.0;
-
-    // ---- band graph --------------------------------------------------------
-    let g = EqGraph {
-        x0: MARGIN + 10.0,
-        x1: MARGIN + CONTENT_W - 10.0,
-        top: *y + 6.0,
-        bottom: *y + 86.0,
-    };
-    let live = eq.is_some_and(|t| WRITE_SLOTS.contains(&t.slot)) && !b.dim;
-    let shade = |c: Color| {
-        if live {
-            c
-        } else {
-            c.with_alpha(DISABLED_ALPHA)
-        }
-    };
-    for band in 0..BANDS_HZ.len() {
-        let x = g.x_for(band);
-        b.p.push(Primitive::Line {
-            x0: x,
-            y0: g.top,
-            x1: x,
-            y1: g.bottom,
-            w: 1.0,
-            color: shade(track_inactive()),
-        });
-    }
-    let zero = g.y_for(0);
-    b.p.push(Primitive::Line {
-        x0: g.x0,
-        y0: zero,
-        x1: g.x1,
-        y1: zero,
-        w: 1.0,
-        color: shade(track_inactive()),
-    });
-    if let Some(t) = eq {
-        let points: Vec<(f32, f32)> = t
-            .bands
-            .iter()
-            .enumerate()
-            .map(|(i, db)| (g.x_for(i), g.y_for(*db)))
-            .collect();
-        b.p.push(Primitive::Path {
-            points: points.clone(),
-            closed: false,
-            fill: None,
-            stroke: Some(shade(accent())),
-            stroke_w: TRACK_LINE_W,
-        });
-        for (x, py) in points {
-            b.p.push(Primitive::Circle {
-                cx: x,
-                cy: py,
-                r: KNOB_R - 2.0,
-                fill: Some(shade(accent())),
-                stroke: None,
-                stroke_w: 0.0,
-            });
-        }
-    }
-    if live {
-        let area = Rect::new(MARGIN, g.top - 8.0, CONTENT_W, g.bottom - g.top + 16.0);
-        b.hits.push((area, HitTarget::EqBands));
-        *eq_graph = Some(g);
-    }
-    let label_y = g.bottom + 8.0;
-    for (i, hz) in BANDS_HZ.iter().enumerate() {
-        let label = if *hz >= 1000 {
-            format!("{}K", hz / 1000)
-        } else {
-            hz.to_string()
-        };
-        let x = g.x_for(i);
-        b.caption(
-            Rect::new(x - 16.0, label_y, 32.0, 14.0),
-            &label,
-            b.tint(text_secondary()),
-            Align::Center,
-        );
-    }
-    *y = label_y + 18.0 + GAP;
+/// One toggle row in a settings group.
+struct Row {
+    title: &'static str,
+    desc: &'static str,
+    target: HitTarget,
+    on: bool,
+    /// Replaces the description, in the danger colour, when the feature this
+    /// row governs failed. The failure happens with nobody watching, so the
+    /// row has to be able to answer "why not" whenever they get round to asking.
+    problem: Option<Problem>,
+    /// Device rows shown under the toggle.
+    devices: Vec<Slot>,
 }
 
 fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
-    b.caption(
-        Rect::new(MARGIN, *y, CONTENT_W, 14.0),
-        "SETTINGS",
-        text_secondary(),
-        Align::Left,
-    );
-    *y += 22.0;
+    let c = b.c;
 
     // Problems are recorded one at a time, and each belongs to the feature that
-    // earned it. The switch and the split are separate settings that can be on
-    // independently, so a row is only ever shown its own complaint -- and only
-    // while it is on, because a message about something switched off is noise.
+    // earned it -- and only while it is on, because a message about something
+    // switched off is noise.
     let switch_on = crate::settings_switch_output();
     let split_on = crate::settings_split_game_and_chat();
     let problem = crate::settings_output_problem();
-    let switch_problem = problem.filter(|p| !p.is_about_split() && switch_on);
-    let split_problem = problem.filter(|p| p.is_about_split() && split_on);
 
-    toggle_row(
-        b,
-        y,
-        "Start on Windows startup",
-        "Launch the tray app when you sign in.",
-        HitTarget::ToggleStartup,
-        crate::settings_run_on_startup(),
-        None,
-    );
-    toggle_row(
-        b,
-        y,
-        "Display Synapse warning",
-        "Warn when Synapse may override settings.",
-        HitTarget::ToggleWarning,
-        crate::settings_show_warning(),
-        None,
-    );
-    toggle_row(
-        b,
-        y,
-        "Low battery warning",
-        "Notify once at 15% battery.",
-        HitTarget::ToggleLowBattery,
-        crate::settings_warn_low_battery(),
-        None,
-    );
-    toggle_row(
-        b,
-        y,
-        "Global hotkeys",
-        "Ctrl+Alt+M mic mute, Ctrl+Alt+N noise.",
-        HitTarget::ToggleHotkeys,
-        crate::settings_hotkeys(),
-        None,
-    );
-    toggle_row(
-        b,
-        y,
-        "Switch output when off",
-        "Move Windows sound elsewhere, and back.",
-        HitTarget::ToggleOutputSwitch,
-        switch_on,
-        switch_problem,
-    );
-    // Always shown, and always clickable, even with the switch turned off: a
-    // user who has not chosen a device yet needs somewhere to choose one, and
-    // making the row appear only after the toggle is on hides the very thing
-    // that makes the toggle do anything.
-    device_row(b, y, Slot::Fallback);
-
-    toggle_row(
-        b,
-        y,
-        "Split game and chat",
-        "Calls use the chat channel.",
-        HitTarget::ToggleSplit,
-        split_on,
-        split_problem,
-    );
-    // These two are hidden while the split is off, unlike "Play through". The
-    // toggle immediately above them is what reveals them, so nothing is out of
-    // reach -- and three device rows stacked up, two of them inert, is a
-    // settings page that looks like it is asking for more than it is.
-    if split_on {
-        device_row(b, y, Slot::Game);
-        device_row(b, y, Slot::Chat);
-    }
-
-    // ---- wheel function ----------------------------------------------------
+    // ---- headset -----------------------------------------------------------
     // Only through the dongle the values were captured on, and only while the
-    // headset says which one it holds: a segment lit on a guess would be a
-    // lie. No wheel write was seen over the cable.
+    // headset says which one it holds: a segment lit on a guess would be a lie.
     if state.product_id == Some(crate::state::PC_DONGLE) {
         if let Some(current) = state.wheel {
-            let card = Rect::new(MARGIN, *y, CONTENT_W, 78.0);
-            b.card(card, bg_card(), border_card());
+            group_caption(b, y, "HEADSET", Some("stored on the headset"));
+            let card = Rect::new(PAD, *y, CONTENT_W, 105.0);
+            b.card(card);
+            let ix = card.x + CARD_PAD;
+            let iw = card.w - 2.0 * CARD_PAD;
             b.text(
-                Rect::new(card.x + 16.0, card.y + 10.0, card.w - 32.0, 20.0),
+                Rect::new(ix, card.y + 12.0, iw, 19.0),
                 "Headset wheel",
-                FS_BODY,
-                W_SEMIBOLD,
-                text_primary(),
+                FS_ROW,
+                W_REGULAR,
+                c.text,
                 Align::Left,
             );
             b.text(
-                Rect::new(card.x + 16.0, card.y + 28.0, card.w - 32.0, 18.0),
-                "Mix, mic monitoring, Bluetooth volume, or off.",
-                FS_DESCRIPTION,
+                Rect::new(ix, card.y + 31.0, iw, 16.0),
+                "What the wheel on the ear cup adjusts.",
+                FS_SMALL,
                 W_REGULAR,
-                text_secondary(),
+                c.muted,
                 Align::Left,
             );
             let segs: Vec<(&str, HitTarget)> = crate::state::WHEEL_FUNCTIONS
@@ -1323,33 +1477,110 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
                 .position(|(v, _)| *v == current);
             segmented(
                 b,
-                Rect::new(card.x + 12.0, card.y + 46.0, card.w - 24.0, 26.0),
+                Rect::new(ix, card.y + 55.0, iw, 38.0),
                 &segs,
                 active,
+                FS_SMALL,
+                true,
             );
-            *y = card.bottom() + 12.0;
+            *y = card.bottom() + GAP;
         }
     }
 
-    // ---- appearance --------------------------------------------------------
-    // Taller than a toggle row: it carries a segmented control rather than a
-    // pill, because three states cannot be expressed by a switch.
-    let card = Rect::new(MARGIN, *y, CONTENT_W, 78.0);
-    b.card(card, bg_card(), border_card());
-    b.text(
-        Rect::new(card.x + 16.0, card.y + 10.0, card.w - 32.0, 20.0),
-        "Appearance",
-        FS_BODY,
-        W_SEMIBOLD,
-        text_primary(),
-        Align::Left,
+    // ---- sound output ------------------------------------------------------
+    group_caption(b, y, "SOUND OUTPUT", Some("Windows"));
+    row_group(
+        b,
+        y,
+        &[
+            Row {
+                title: "Switch output when off",
+                desc: "Move Windows sound to another device while the headset is off, and back.",
+                target: HitTarget::ToggleOutputSwitch,
+                on: switch_on,
+                problem: problem.filter(|p| !p.is_about_split() && switch_on),
+                // Always shown, even with the switch off: choosing the device
+                // is what makes the toggle do anything, so it is not hidden
+                // behind it.
+                devices: vec![Slot::Fallback],
+            },
+            Row {
+                title: "Split game and chat",
+                desc: "Calls use the chat channel, everything else the game channel.",
+                target: HitTarget::ToggleSplit,
+                on: split_on,
+                problem: problem.filter(|p| p.is_about_split() && split_on),
+                // Revealed by the toggle right above them, so nothing is out
+                // of reach and two inert rows are not on show.
+                devices: if split_on {
+                    vec![Slot::Game, Slot::Chat]
+                } else {
+                    Vec::new()
+                },
+            },
+        ],
     );
+
+    // ---- notifications & shortcuts -----------------------------------------
+    group_caption(b, y, "NOTIFICATIONS & SHORTCUTS", None);
+    row_group(
+        b,
+        y,
+        &[
+            Row {
+                title: "Low battery warning",
+                desc: "Notify once at 15% battery.",
+                target: HitTarget::ToggleLowBattery,
+                on: crate::settings_warn_low_battery(),
+                problem: None,
+                devices: Vec::new(),
+            },
+            Row {
+                title: "Synapse warning",
+                desc: "Warn when Synapse may override settings.",
+                target: HitTarget::ToggleWarning,
+                on: crate::settings_show_warning(),
+                problem: None,
+                devices: Vec::new(),
+            },
+            Row {
+                title: "Global hotkeys",
+                desc: "Ctrl+Alt+M mic mute · Ctrl+Alt+N noise control.",
+                target: HitTarget::ToggleHotkeys,
+                on: crate::settings_hotkeys(),
+                problem: None,
+                devices: Vec::new(),
+            },
+        ],
+    );
+
+    // ---- app ---------------------------------------------------------------
+    group_caption(b, y, "APP", None);
+    row_group(
+        b,
+        y,
+        &[Row {
+            title: "Start with Windows",
+            desc: "Launch the tray app when you sign in.",
+            target: HitTarget::ToggleStartup,
+            on: crate::settings_run_on_startup(),
+            problem: None,
+            devices: Vec::new(),
+        }],
+    );
+
+    // ---- appearance --------------------------------------------------------
+    group_caption(b, y, "APPEARANCE", None);
+    let card = Rect::new(PAD, *y, CONTENT_W, 86.0);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+    let iw = card.w - 2.0 * CARD_PAD;
     b.text(
-        Rect::new(card.x + 16.0, card.y + 28.0, card.w - 32.0, 18.0),
+        Rect::new(ix, card.y + 12.0, iw, 16.0),
         &appearance_subtitle(crate::settings::appearance()),
-        FS_DESCRIPTION,
+        FS_SMALL,
         W_REGULAR,
-        text_secondary(),
+        c.muted,
         Align::Left,
     );
     let active = match crate::settings::appearance() {
@@ -1359,124 +1590,150 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
     };
     segmented(
         b,
-        Rect::new(card.x + 12.0, card.y + 46.0, card.w - 24.0, 26.0),
+        Rect::new(ix, card.y + 36.0, iw, 38.0),
         &[
             ("AUTO", HitTarget::AppearanceSystem),
             ("DARK", HitTarget::AppearanceDark),
             ("LIGHT", HitTarget::AppearanceLight),
         ],
         Some(active),
+        FS_SMALL,
+        true,
     );
-    *y = card.bottom() + 12.0;
+    *y = card.bottom() + GAP;
 
-    // Back button
-    let back = Rect::new(MARGIN, *y + 4.0, 88.0, 34.0);
-    b.p.push(Primitive::RoundRect {
-        rect: back,
-        radius: BUTTON_RADIUS,
-        fill: Some(bg_card()),
-        stroke: Some(border_card()),
-        stroke_w: 1.0,
+    b.text(
+        Rect::new(PAD, *y, CONTENT_W, 14.0),
+        &format!(
+            "Headset Tray {} · right-click the tray icon to exit",
+            env!("CARGO_PKG_VERSION")
+        ),
+        FS_CAPTION,
+        W_REGULAR,
+        c.muted,
+        Align::Center,
+    );
+    *y += 14.0 + GAP;
+}
+
+fn group_caption(b: &mut Builder, y: &mut f32, title: &str, sub: Option<&str>) {
+    let r = Rect::new(PAD + 4.0, *y, CONTENT_W - 8.0, 14.0);
+    let muted = b.c.muted;
+    b.caption(r, title, muted, Align::Left);
+    if let Some(s) = sub {
+        b.text(r, s, FS_CAPTION, W_REGULAR, muted, Align::Right);
+    }
+    *y += 14.0 + 6.0;
+}
+
+/// Toggle rows joined into one card, separated by hairlines.
+fn row_group(b: &mut Builder, y: &mut f32, rows: &[Row]) {
+    let c = b.c;
+    let desc_w = CONTENT_W - 2.0 * CARD_PAD - TOGGLE_W - 12.0;
+    let row_h = |r: &Row| {
+        let desc = r.problem.map(|p| p.short()).unwrap_or(r.desc);
+        20.0 + 19.0 + text_h(desc, FS_SMALL, desc_w)
+    };
+    let total: f32 = rows
+        .iter()
+        .map(|r| row_h(r) + r.devices.len() as f32 * 40.0)
+        .sum();
+    let card = Rect::new(PAD, *y, CONTENT_W, total);
+    b.card(card);
+    let ix = card.x + CARD_PAD;
+
+    let mut ry = card.y;
+    for (i, r) in rows.iter().enumerate() {
+        if i > 0 {
+            b.hline(card.x, card.right(), ry, c.line);
+        }
+        let h = row_h(r);
+        let desc = r.problem.map(|p| p.short()).unwrap_or(r.desc);
+        b.text(
+            Rect::new(ix, ry + 10.0, desc_w, 19.0),
+            r.title,
+            FS_ROW,
+            W_REGULAR,
+            c.text,
+            Align::Left,
+        );
+        b.text(
+            Rect::new(ix, ry + 29.0, desc_w, h - 39.0),
+            desc,
+            FS_SMALL,
+            W_REGULAR,
+            if r.problem.is_some() {
+                c.danger
+            } else {
+                c.muted
+            },
+            Align::Left,
+        );
+        toggle(
+            b,
+            Rect::new(
+                card.right() - CARD_PAD - TOGGLE_W,
+                ry + (h - TOGGLE_H) / 2.0,
+                TOGGLE_W,
+                TOGGLE_H,
+            ),
+            r.on,
+        );
+        b.hits.push((Rect::new(card.x, ry, card.w, h), r.target));
+        ry += h;
+
+        for slot in &r.devices {
+            b.hline(card.x, card.right(), ry, c.line);
+            let row = Rect::new(card.x, ry, card.w, 40.0);
+            b.text(
+                Rect::new(card.x + 24.0, ry, 110.0, row.h),
+                slot_title(*slot),
+                FS_BODY,
+                W_REGULAR,
+                c.text,
+                Align::Left,
+            );
+            let chosen = crate::settings_output_choice(*slot);
+            let value =
+                output_choice_subtitle(*slot, chosen.as_ref().map(|(n, p)| (n.as_str(), *p)));
+            b.text(
+                Rect::new(card.x + 134.0, ry, card.w - 134.0 - 30.0, row.h),
+                &ellipsize(&value, 24),
+                FS_SMALL,
+                W_REGULAR,
+                c.muted,
+                Align::Right,
+            );
+            chevron_icon(b, card.right() - 16.0, row.center_y(), c.muted);
+            b.hits.push((row, HitTarget::OpenOutputPicker(*slot)));
+            ry += row.h;
+        }
+    }
+    *y = card.bottom() + GAP;
+}
+
+fn toggle(b: &mut Builder, r: Rect, on: bool) {
+    let c = b.c;
+    b.rrect(
+        r,
+        r.h / 2.0,
+        Some(if on { c.accent } else { c.seg }),
+        Some(if on { c.accent } else { c.line }),
+    );
+    let inset = r.h / 2.0;
+    b.p.push(Primitive::Circle {
+        cx: if on { r.right() - inset } else { r.x + inset },
+        cy: r.center_y(),
+        r: TOGGLE_KNOB_R,
+        fill: Some(if on { c.on_accent } else { c.muted }),
+        stroke: None,
+        stroke_w: 0.0,
     });
-    back_icon(b, back.x + 18.0, back.center_y(), text_primary());
-    b.text(
-        Rect::new(back.x + 30.0, back.y, back.w - 34.0, back.h),
-        "Back",
-        FS_BODY,
-        W_SEMIBOLD,
-        text_primary(),
-        Align::Left,
-    );
-    b.hits.push((back, HitTarget::Back));
-    *y = back.bottom() + GAP * 0.5;
 }
 
-/// One settings row: a title, a line of description, and a switch.
-///
-/// `problem` replaces the description when the feature this row governs failed.
-/// The failure happens with nobody watching -- the user's evidence is that
-/// their sound did not move -- so the row has to be able to answer "why not"
-/// whenever they get round to asking.
-fn toggle_row(
-    b: &mut Builder,
-    y: &mut f32,
-    title: &str,
-    desc: &str,
-    target: HitTarget,
-    on: bool,
-    problem: Option<Problem>,
-) {
-    let card = Rect::new(MARGIN, *y, CONTENT_W, 66.0);
-    b.card(card, bg_card(), border_card());
-    // Titles are kept short enough to stay on one line. The box is vertically
-    // centred, so a wrapped title grows upward into the row above it and
-    // downward into its own description -- the same trap the description box's
-    // width is sized against.
-    b.text(
-        Rect::new(card.x + 16.0, card.y + 12.0, card.w - 76.0, 18.0),
-        title,
-        FS_BODY + 1.0,
-        W_SEMIBOLD,
-        text_primary(),
-        Align::Left,
-    );
-    // Sized to hold the longer description on one line.
-    //
-    // A failure borrows the muted-microphone red rather than introducing a
-    // colour: theme.rs sampled its palette from the mockups and says so, and
-    // inventing an amber here would be inventing a design decision nobody
-    // made. That red already means "this is not doing what you think".
-    b.text(
-        Rect::new(card.x + 16.0, card.y + 34.0, card.w - 62.0, 20.0),
-        problem.map(|p| p.short()).unwrap_or(desc),
-        FS_DESCRIPTION,
-        W_REGULAR,
-        if problem.is_some() {
-            state_muted()
-        } else {
-            text_secondary()
-        },
-        Align::Left,
-    );
-    toggle(
-        b,
-        Rect::new(card.right() - 58.0, card.center_y() - 11.0, 42.0, 22.0),
-        on,
-    );
-    b.hits.push((card, target));
-    *y = card.bottom() + 12.0;
-}
+// ------------------------------------------------------------------ picker ---
 
-/// One settings row naming the device chosen for `slot`, opening the picker.
-fn device_row(b: &mut Builder, y: &mut f32, slot: Slot) {
-    let card = Rect::new(MARGIN, *y, CONTENT_W, 62.0);
-    b.card(card, bg_card(), border_card());
-    b.text(
-        Rect::new(card.x + 16.0, card.y + 10.0, card.w - 48.0, 18.0),
-        slot_title(slot),
-        FS_BODY,
-        W_SEMIBOLD,
-        text_primary(),
-        Align::Left,
-    );
-    let chosen = crate::settings_output_choice(slot);
-    b.text(
-        Rect::new(card.x + 16.0, card.y + 30.0, card.w - 48.0, 20.0),
-        &output_choice_subtitle(slot, chosen.as_ref().map(|(n, p)| (n.as_str(), *p))),
-        FS_DESCRIPTION,
-        W_REGULAR,
-        // An absent device is stated in the ordinary secondary colour rather
-        // than an alarm colour: it is a fact about the machine right now, not
-        // an error the user made.
-        text_secondary(),
-        Align::Left,
-    );
-    chevron_icon(b, card.right() - 22.0, card.center_y(), text_muted());
-    b.hits.push((card, HitTarget::OpenOutputPicker(slot)));
-    *y = card.bottom() + 12.0;
-}
-
-/// What a slot's settings row is called.
+/// What a slot is called, in its settings row and as the picker's title.
 fn slot_title(slot: Slot) -> &'static str {
     match slot {
         Slot::Fallback => "Play through",
@@ -1485,21 +1742,27 @@ fn slot_title(slot: Slot) -> &'static str {
     }
 }
 
-/// The picker's heading, and the one place a slot says what it is *for*.
-///
-/// It goes here rather than in the row title because the title shares its line
-/// with a chevron and the device name sits directly under it; "which Windows
-/// role does this take" has nowhere to go in that row, and the picker is where
-/// somebody is actually deciding.
-fn slot_caption(slot: Slot) -> &'static str {
+/// The picker's subtitle: what the slot is *for*. The settings row has no room
+/// for it, and the picker is where somebody is actually deciding.
+fn slot_subtitle(slot: Slot) -> &'static str {
     match slot {
-        Slot::Fallback => "PLAY THROUGH WHEN POWERED OFF",
-        Slot::Game => "GAME CHANNEL — ORDINARY SOUND",
-        Slot::Chat => "CHAT CHANNEL — CALLS",
+        Slot::Fallback => "While the headset is powered off",
+        Slot::Game => "Ordinary sound, while the split is on",
+        Slot::Chat => "Calls, while the split is on",
     }
 }
 
-/// What a device row says beneath its title.
+fn slot_note(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Fallback => {
+            "Windows sound moves here when the headset turns off, and back when it turns on."
+        }
+        Slot::Game => "Windows plays ordinary sound here while the split is on.",
+        Slot::Chat => "Calls and voice chat play here while the split is on.",
+    }
+}
+
+/// What a device row says on its right.
 ///
 /// `chosen` is the stored device's name and whether it is present on the
 /// machine right now. A stored device that is currently absent is named rather
@@ -1525,110 +1788,69 @@ pub fn output_choice_subtitle(slot: Slot, chosen: Option<(&str, bool)>) -> Strin
 /// that hides as soon as it loses activation — opening a menu owned by another
 /// window would close the very panel the menu belongs to.
 fn output_body(b: &mut Builder, slot: Slot, y: &mut f32, ids: &mut Vec<String>) {
-    b.caption(
-        Rect::new(MARGIN, *y, CONTENT_W, 14.0),
-        slot_caption(slot),
-        text_secondary(),
-        Align::Left,
-    );
-    *y += 22.0;
-
+    let c = b.c;
     let devices = crate::output_devices();
     let chosen_id = crate::settings_output_choice_id(slot);
 
     if devices.is_empty() {
-        let card = Rect::new(MARGIN, *y, CONTENT_W, 44.0);
-        b.card(card, bg_card(), border_card());
+        let r = Rect::new(PAD, *y, CONTENT_W, 64.0);
+        b.rrect(r, CARD_RADIUS, None, Some(c.line));
         b.text(
-            Rect::new(card.x + 16.0, card.y, card.w - 32.0, card.h),
+            r,
             "No playback devices found",
             FS_BODY,
             W_REGULAR,
-            text_secondary(),
-            Align::Left,
+            c.muted,
+            Align::Center,
         );
-        *y = card.bottom() + 12.0;
-    }
-
-    // Every device, never a truncated list: silently dropping the one the user
-    // was looking for is worse than a tall panel on a machine with many.
-    for (i, (id, name)) in devices.iter().enumerate() {
-        let selected = chosen_id.as_deref() == Some(id.as_str());
-        let card = Rect::new(MARGIN, *y, CONTENT_W, 44.0);
-        b.p.push(Primitive::RoundRect {
-            rect: card,
-            radius: CARD_RADIUS,
-            fill: Some(if selected {
-                accent().with_alpha(0x22)
-            } else {
-                bg_card()
-            }),
-            stroke: Some(if selected { accent() } else { border_card() }),
-            stroke_w: 1.0,
-        });
-        b.text(
-            Rect::new(card.x + 16.0, card.y, card.w - 52.0, card.h),
-            name,
-            FS_BODY,
-            if selected { W_SEMIBOLD } else { W_REGULAR },
-            text_primary(),
-            Align::Left,
-        );
-        if selected {
-            check_icon(b, card.right() - 24.0, card.center_y(), accent());
+        *y = r.bottom() + GAP;
+    } else {
+        // Every device, never a truncated list: silently dropping the one the
+        // user was looking for is worse than a tall panel. Names wrap to a
+        // second line rather than being cut: the end of "Speakers (BlackShark
+        // V3 Pro USB - Chat)" is the part that tells two devices apart.
+        const ROW: f32 = 52.0;
+        let card = Rect::new(PAD, *y, CONTENT_W, devices.len() as f32 * ROW);
+        b.card(card);
+        for (i, (id, name)) in devices.iter().enumerate() {
+            let row = Rect::new(card.x, card.y + i as f32 * ROW, card.w, ROW);
+            if i > 0 {
+                b.hline(card.x, card.right(), row.y, c.line);
+            }
+            let selected = chosen_id.as_deref() == Some(id.as_str());
+            b.text(
+                Rect::new(
+                    row.x + CARD_PAD,
+                    row.y,
+                    row.w - 2.0 * CARD_PAD - 28.0,
+                    row.h,
+                ),
+                name,
+                FS_ROW,
+                if selected { W_SEMIBOLD } else { W_REGULAR },
+                c.text,
+                Align::Left,
+            );
+            if selected {
+                check_icon(b, row.right() - 22.0, row.center_y(), c.accent);
+            }
+            b.hits.push((row, HitTarget::OutputChoice(i)));
+            ids.push(id.clone());
         }
-        b.hits.push((card, HitTarget::OutputChoice(i)));
-        ids.push(id.clone());
-        *y = card.bottom() + 8.0;
+        *y = card.bottom() + GAP;
     }
 
-    *y += 4.0;
-    let back = Rect::new(MARGIN, *y, 88.0, 34.0);
-    b.p.push(Primitive::RoundRect {
-        rect: back,
-        radius: BUTTON_RADIUS,
-        fill: Some(bg_card()),
-        stroke: Some(border_card()),
-        stroke_w: 1.0,
-    });
-    back_icon(b, back.x + 18.0, back.center_y(), text_primary());
+    let note = slot_note(slot);
+    let h = text_h(note, FS_SMALL, CONTENT_W);
     b.text(
-        Rect::new(back.x + 30.0, back.y, back.w - 34.0, back.h),
-        "Back",
-        FS_BODY,
-        W_SEMIBOLD,
-        text_primary(),
+        Rect::new(PAD, *y, CONTENT_W, h),
+        note,
+        FS_SMALL,
+        W_REGULAR,
+        c.muted,
         Align::Left,
     );
-    b.hits.push((back, HitTarget::Back));
-    *y = back.bottom() + GAP * 0.5;
-}
-
-fn toggle(b: &mut Builder, r: Rect, on: bool) {
-    b.p.push(Primitive::RoundRect {
-        rect: r,
-        radius: r.h / 2.0,
-        fill: Some(if on {
-            accent().with_alpha(0xAA)
-        } else {
-            track_inactive()
-        }),
-        stroke: None,
-        stroke_w: 0.0,
-    });
-    let knob_x = if on {
-        r.right() - r.h / 2.0
-    } else {
-        r.x + r.h / 2.0
-    };
-    b.p.push(Primitive::Circle {
-        cx: knob_x,
-        cy: r.center_y(),
-        r: r.h / 2.0 - 3.0,
-        fill: Some(if on { toggle_knob() } else { text_secondary() }),
-        stroke: None,
-        stroke_w: 0.0,
-    });
+    *y += h + GAP;
 }
 
 // ------------------------------------------------------------------- icons ---
@@ -1639,19 +1861,19 @@ fn gear_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     b.p.push(Primitive::Circle {
         cx,
         cy,
-        r: 4.2,
+        r: 3.5,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.4,
+        stroke_w: 1.6,
     });
-    for i in 0..6 {
-        let a = std::f32::consts::PI * 2.0 * (i as f32 / 6.0);
+    for i in 0..8 {
+        let a = std::f32::consts::PI * 2.0 * (i as f32 / 8.0);
         let (s, co) = a.sin_cos();
         b.p.push(Primitive::Line {
-            x0: cx + co * 5.0,
-            y0: cy + s * 5.0,
-            x1: cx + co * 7.2,
-            y1: cy + s * 7.2,
+            x0: cx + co * 5.8,
+            y0: cy + s * 5.8,
+            x1: cx + co * 8.0,
+            y1: cy + s * 8.0,
             w: 1.6,
             color: c,
         });
@@ -1659,36 +1881,33 @@ fn gear_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
 }
 
 fn mic_icon(b: &mut Builder, cx: f32, cy: f32, c: Color, muted: bool) {
-    // Capsule body. Wider and shorter than a first guess: drawn tall and narrow
-    // at this size it reads as an arrow rather than a microphone.
     b.p.push(Primitive::RoundRect {
-        rect: Rect::new(cx - 3.2, cy - 7.5, 6.4, 9.0),
-        radius: 3.2,
-        fill: Some(c),
-        stroke: None,
-        stroke_w: 0.0,
+        rect: Rect::new(cx - 3.0, cy - 7.5, 6.0, 10.0),
+        radius: 3.0,
+        fill: None,
+        stroke: Some(c),
+        stroke_w: 1.6,
     });
-    // Cradle: a U under the body, drawn as three segments.
     b.p.push(Primitive::Path {
         points: vec![
             (cx - 6.0, cy - 0.5),
-            (cx - 6.0, cy + 2.0),
-            (cx - 3.0, cy + 4.6),
-            (cx + 3.0, cy + 4.6),
-            (cx + 6.0, cy + 2.0),
+            (cx - 6.0, cy + 1.5),
+            (cx - 3.0, cy + 5.0),
+            (cx + 3.0, cy + 5.0),
+            (cx + 6.0, cy + 1.5),
             (cx + 6.0, cy - 0.5),
         ],
         closed: false,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.5,
+        stroke_w: 1.6,
     });
     b.p.push(Primitive::Line {
         x0: cx,
-        y0: cy + 4.6,
+        y0: cy + 5.0,
         x1: cx,
-        y1: cy + 7.5,
-        w: 1.5,
+        y1: cy + 8.0,
+        w: 1.6,
         color: c,
     });
     if muted {
@@ -1703,86 +1922,33 @@ fn mic_icon(b: &mut Builder, cx: f32, cy: f32, c: Color, muted: bool) {
     }
 }
 
-fn battery_icon(b: &mut Builder, cx: f32, cy: f32, pct: Option<u8>, c: Color) {
-    let body = Rect::new(cx - 12.0, cy - 7.0, 22.0, 13.0);
-    b.p.push(Primitive::RoundRect {
-        rect: body,
-        radius: 3.5,
-        fill: None,
-        stroke: Some(c),
-        stroke_w: 1.4,
-    });
-    b.p.push(Primitive::RoundRect {
-        rect: Rect::new(body.right() + 1.5, cy - 3.0, 2.2, 6.0),
-        radius: 1.0,
-        fill: Some(c),
-        stroke: None,
-        stroke_w: 0.0,
-    });
-    if let Some(p) = pct {
-        let inner = body.w - 5.0;
-        let w = (inner * (p as f32 / 100.0)).max(1.5);
-        b.p.push(Primitive::RoundRect {
-            rect: Rect::new(body.x + 2.5, body.y + 2.5, w, body.h - 5.0),
-            radius: 1.6,
-            fill: Some(accent()),
-            stroke: None,
-            stroke_w: 0.0,
-        });
-    }
-}
-
-fn swap_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
-    b.p.push(Primitive::Path {
-        points: vec![(cx - 5.0, cy - 2.5), (cx + 5.0, cy - 2.5)],
-        closed: false,
-        fill: None,
-        stroke: Some(c),
-        stroke_w: 1.4,
-    });
-    b.p.push(Primitive::Path {
-        points: vec![(cx + 2.5, cy - 5.0), (cx + 5.0, cy - 2.5), (cx + 2.5, cy)],
-        closed: false,
-        fill: None,
-        stroke: Some(c),
-        stroke_w: 1.4,
-    });
-    b.p.push(Primitive::Path {
-        points: vec![(cx + 5.0, cy + 2.5), (cx - 5.0, cy + 2.5)],
-        closed: false,
-        fill: None,
-        stroke: Some(c),
-        stroke_w: 1.4,
-    });
-    b.p.push(Primitive::Path {
-        points: vec![(cx - 2.5, cy), (cx - 5.0, cy + 2.5), (cx - 2.5, cy + 5.0)],
-        closed: false,
-        fill: None,
-        stroke: Some(c),
-        stroke_w: 1.4,
-    });
-}
-
 fn warning_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     b.p.push(Primitive::Path {
-        points: vec![(cx, cy - 7.0), (cx + 7.5, cy + 6.0), (cx - 7.5, cy + 6.0)],
+        points: vec![(cx, cy - 8.0), (cx + 8.5, cy + 7.0), (cx - 8.5, cy + 7.0)],
         closed: true,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.3,
+        stroke_w: 1.6,
     });
     b.p.push(Primitive::Line {
         x0: cx,
-        y0: cy - 2.5,
+        y0: cy - 2.0,
         x1: cx,
-        y1: cy + 1.5,
-        w: 1.3,
+        y1: cy + 2.0,
+        w: 1.6,
+        color: c,
+    });
+    b.p.push(Primitive::Line {
+        x0: cx,
+        y0: cy + 4.0,
+        x1: cx,
+        y1: cy + 4.6,
+        w: 1.6,
         color: c,
     });
 }
 
-fn refresh_icon(b: &mut Builder, cx: f32, cy: f32) {
-    let c = text_muted();
+fn refresh_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     b.p.push(Primitive::Path {
         points: vec![
             (cx + 6.0, cy - 1.0),
@@ -1796,7 +1962,7 @@ fn refresh_icon(b: &mut Builder, cx: f32, cy: f32) {
         closed: false,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.4,
+        stroke_w: 1.5,
     });
     b.p.push(Primitive::Path {
         points: vec![
@@ -1807,7 +1973,7 @@ fn refresh_icon(b: &mut Builder, cx: f32, cy: f32) {
         closed: false,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.4,
+        stroke_w: 1.5,
     });
 }
 
@@ -1822,9 +1988,9 @@ fn chevron_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     });
 }
 
-fn check_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
+fn back_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     b.p.push(Primitive::Path {
-        points: vec![(cx - 5.0, cy), (cx - 1.5, cy + 3.5), (cx + 5.0, cy - 4.0)],
+        points: vec![(cx + 3.0, cy - 6.0), (cx - 3.0, cy), (cx + 3.0, cy + 6.0)],
         closed: false,
         fill: None,
         stroke: Some(c),
@@ -1832,21 +1998,17 @@ fn check_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     });
 }
 
-fn back_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
+fn check_icon(b: &mut Builder, cx: f32, cy: f32, c: Color) {
     b.p.push(Primitive::Path {
-        points: vec![(cx + 3.0, cy - 4.5), (cx - 2.0, cy), (cx + 3.0, cy + 4.5)],
+        points: vec![
+            (cx - 6.0, cy + 0.5),
+            (cx - 1.5, cy + 5.0),
+            (cx + 6.5, cy - 5.0),
+        ],
         closed: false,
         fill: None,
         stroke: Some(c),
-        stroke_w: 1.6,
-    });
-    b.p.push(Primitive::Line {
-        x0: cx - 2.0,
-        y0: cy,
-        x1: cx + 6.0,
-        y1: cy,
-        w: 1.6,
-        color: c,
+        stroke_w: 2.0,
     });
 }
 
@@ -1879,58 +2041,53 @@ mod tests {
         }
     }
 
-    #[test]
-    fn eq_graph_maps_both_ways() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
-        let g = p.eq_graph.expect("live with a writable slot active");
-        for band in 0..BANDS_HZ.len() {
-            assert_eq!(g.band_at(g.x_for(band)), band);
+    fn targets(p: &Panel) -> Vec<HitTarget> {
+        p.hits.iter().map(|(_, t)| *t).collect()
+    }
+
+    fn texts(p: &Panel) -> Vec<&str> {
+        p.primitives
+            .iter()
+            .filter_map(|prim| match prim {
+                Primitive::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hit_rect(p: &Panel, want: HitTarget) -> Rect {
+        p.hits
+            .iter()
+            .find(|(_, t)| *t == want)
+            .unwrap_or_else(|| panic!("{want:?} is not reachable"))
+            .0
+    }
+
+    fn in_mode(mode: NoiseMode, anc_level: u8) -> HeadsetState {
+        HeadsetState {
+            noise: Some(NoiseControl { mode, anc_level }),
+            ..connected()
         }
-        for db in -6..=6 {
-            assert_eq!(g.db_at(g.y_for(db)), db);
+    }
+
+    // ---- sliders -----------------------------------------------------------
+
+    #[test]
+    fn both_sliders_are_offered_at_once() {
+        // The old panel hid one behind a switch button. Both are now always on
+        // screen, each with its own region and geometry.
+        let p = build(&connected(), View::Main);
+        for param in [SliderParam::GameChat, SliderParam::Sidetone] {
+            let g = p.track(param).expect("geometry for both sliders");
+            assert_eq!(p.hit(g.x_for(5), g.y), Some(HitTarget::Slider(param)));
         }
-        assert_eq!(g.db_at(g.top - 50.0), 6, "clamped at the observed top");
-        assert_eq!(
-            g.db_at(g.bottom + 50.0),
-            -6,
-            "clamped at the observed bottom"
-        );
+        let a = hit_rect(&p, HitTarget::Slider(SliderParam::GameChat));
+        let b = hit_rect(&p, HitTarget::Slider(SliderParam::Sidetone));
+        assert!(a.bottom() <= b.y, "the two sliders overlap");
     }
 
     #[test]
-    fn eq_offers_the_four_presets_and_marks_the_active_one() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
-        for slot in 0..4 {
-            assert!(p.hits.iter().any(|(_, t)| *t == HitTarget::EqPreset(slot)));
-        }
-        assert_eq!(format_eq(connected().eq), "Game");
-    }
-
-    #[test]
-    fn eq_graph_takes_no_input_when_unknown_or_on_an_unwritten_slot() {
-        let mut s = connected();
-        s.eq = None;
-        let p = build(&s, View::Main, SliderParam::GameChat, None);
-        assert!(p.eq_graph.is_none());
-        assert_eq!(format_eq(None), "--");
-
-        s.eq = Some(EqTable {
-            slot: 4,
-            bands: [0; 10],
-        });
-        let p = build(&s, View::Main, SliderParam::GameChat, None);
-        assert!(p.eq_graph.is_none(), "slot 4 was never written");
-        assert_eq!(format_eq(s.eq), "Slot 4");
-    }
-
-    #[test]
-    fn tick_counts_follow_the_parameter_range() {
-        assert_eq!(SliderParam::Sidetone.ticks(), 16);
-        assert_eq!(SliderParam::GameChat.ticks(), 21);
-    }
-
-    #[test]
-    fn value_and_position_round_trip_at_every_tick() {
+    fn value_and_position_round_trip_at_every_step() {
         for param in [SliderParam::Sidetone, SliderParam::GameChat] {
             let g = TrackGeometry {
                 x0: 26.0,
@@ -1942,23 +2099,6 @@ mod tests {
                 assert_eq!(g.value_at(g.x_for(v)), v, "{param:?} value {v}");
             }
         }
-    }
-
-    #[test]
-    fn the_track_spans_the_measured_width() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
-        let g = p.track.expect("main view has a track");
-        // The mockup's dot centres are at x 26 and x 332, but those are
-        // screenshot coordinates and include the 8 px shadow margin. Layout
-        // works panel-local, so the same points are 18 and 324. Getting this
-        // wrong once is what this assertion exists to prevent.
-        assert!((g.x0 - 18.0).abs() < 1.0, "x0 was {}", g.x0);
-        assert!((g.x1 - 324.0).abs() < 1.0, "x1 was {}", g.x1);
-        assert!(
-            (g.x1 - g.x0 - 306.0).abs() < 1.0,
-            "the measured track is 306 px wide, got {}",
-            g.x1 - g.x0
-        );
     }
 
     #[test]
@@ -1981,100 +2121,54 @@ mod tests {
         assert_eq!(format_value(GameChat, Some(3)), "Game +7");
         assert_eq!(format_value(Sidetone, Some(0)), "Off");
         assert_eq!(format_value(Sidetone, Some(14)), "14");
+        assert_eq!(format_value(Sidetone, None), "--");
+        assert_eq!(format_value(GameChat, None), "--");
     }
 
     #[test]
     fn a_released_slider_keeps_showing_where_it_was_released() {
-        // The bug: releasing the knob cleared the preview, so the panel fell
-        // back to the device's value - which is still the old one, because the
-        // write has not even been sent yet. The knob visibly jumped back to
-        // where it started and only reached the released position when the
-        // read-back landed, 250 ms per exchange later.
-        assert_eq!(
-            slider_preview(
-                SliderParam::Sidetone,
-                None,
-                Some((SliderParam::Sidetone, 12))
-            ),
-            Some(12),
-            "a committed value must stay on screen until the device answers"
-        );
+        let s = with_sliders(connected(), None, Some((SliderParam::Sidetone, 12)));
+        assert_eq!(s.sidetone, Some(12));
     }
 
     #[test]
     fn a_live_drag_wins_over_a_value_still_being_confirmed() {
-        // Grabbing the knob again before the previous write is confirmed: the
-        // hand beats the stale commitment.
-        assert_eq!(
-            slider_preview(
-                SliderParam::GameChat,
-                Some(3),
-                Some((SliderParam::GameChat, 17))
-            ),
-            Some(3)
+        let s = with_sliders(
+            connected(),
+            Some((SliderParam::GameChat, 3)),
+            Some((SliderParam::GameChat, 17)),
         );
+        assert_eq!(s.game_chat, Some(3));
     }
 
     #[test]
-    fn a_pending_value_is_not_shown_against_the_other_parameter() {
-        // One slider serves two parameters, and the switcher can be pressed
-        // while a write is in flight. Showing a pending sidetone value on the
-        // game/chat track would draw a number the device never reported for it.
-        assert_eq!(
-            slider_preview(
-                SliderParam::GameChat,
-                None,
-                Some((SliderParam::Sidetone, 12))
-            ),
-            None
-        );
+    fn a_pending_value_stays_on_its_own_slider() {
+        let s = with_sliders(connected(), None, Some((SliderParam::Sidetone, 12)));
+        assert_eq!(s.game_chat, connected().game_chat);
     }
 
     #[test]
-    fn with_nothing_in_flight_the_device_value_is_used() {
-        assert_eq!(slider_preview(SliderParam::Sidetone, None, None), None);
+    fn the_dragged_value_is_what_gets_drawn() {
+        let s = with_sliders(connected(), Some((SliderParam::GameChat, 17)), None);
+        assert!(texts(&build(&s, View::Main)).contains(&"Chat +7"));
     }
 
-    #[test]
-    fn an_unknown_value_never_renders_as_a_number() {
-        assert_eq!(format_value(SliderParam::Sidetone, None), "--");
-        assert_eq!(format_value(SliderParam::GameChat, None), "--");
-    }
-
-    fn in_mode(mode: NoiseMode, anc_level: u8) -> HeadsetState {
-        HeadsetState {
-            noise: Some(NoiseControl { mode, anc_level }),
-            ..connected()
-        }
-    }
-
-    fn targets(p: &Panel) -> Vec<HitTarget> {
-        p.hits.iter().map(|(_, t)| *t).collect()
-    }
+    // ---- noise -------------------------------------------------------------
 
     #[test]
     fn the_noise_row_offers_all_three_modes_as_separate_regions() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
+        let p = build(&connected(), View::Main);
         let segs: Vec<Rect> = [
             HitTarget::NoiseOff,
             HitTarget::NoiseAnc,
             HitTarget::NoiseAmbient,
         ]
         .iter()
-        .map(|want| {
-            p.hits
-                .iter()
-                .find(|(_, t)| t == want)
-                .unwrap_or_else(|| panic!("{want:?} is not reachable"))
-                .0
-        })
+        .map(|t| hit_rect(&p, *t))
         .collect();
-
-        // Left to right, touching but never overlapping, spanning the content.
         assert!(segs[0].right() <= segs[1].x, "off overlaps anc");
         assert!(segs[1].right() <= segs[2].x, "anc overlaps ambient");
-        assert!((segs[0].x - MARGIN).abs() < 1.0);
-        assert!((segs[2].right() - (MARGIN + CONTENT_W)).abs() < 1.0);
+        assert!(segs[0].x >= PAD && segs[2].right() <= PAD + CONTENT_W);
     }
 
     #[test]
@@ -2088,74 +2182,37 @@ mod tests {
         assert_eq!(at(NoiseMode::Off), Some(0));
         assert_eq!(at(NoiseMode::Anc), Some(1));
         assert_eq!(at(NoiseMode::Ambient), Some(2));
-        // A mode byte we have no evidence for must not light a segment that
-        // claims the device is in a state we cannot name.
+        // A mode byte we have no evidence for must not light a segment.
         assert_eq!(at(NoiseMode::Unrecognised(0x02)), None);
         assert_eq!(active_noise_segment(None), None);
     }
 
     #[test]
-    fn the_level_track_is_interactive_only_in_anc_mode() {
-        let anc = build(
-            &in_mode(NoiseMode::Anc, 3),
-            View::Main,
-            SliderParam::GameChat,
-            None,
-        );
-        assert!(targets(&anc).contains(&HitTarget::NoiseLevel));
-        assert!(anc.level_track.is_some());
-
+    fn the_level_buttons_take_input_only_in_anc_mode() {
+        let anc = build(&in_mode(NoiseMode::Anc, 3), View::Main);
+        for l in 1..=4 {
+            assert!(targets(&anc).contains(&HitTarget::AncLevel(l)));
+        }
         for mode in [
             NoiseMode::Off,
             NoiseMode::Ambient,
             NoiseMode::Unrecognised(2),
         ] {
-            let p = build(&in_mode(mode, 3), View::Main, SliderParam::GameChat, None);
+            let p = build(&in_mode(mode, 3), View::Main);
             assert!(
-                !targets(&p).contains(&HitTarget::NoiseLevel),
+                !targets(&p)
+                    .iter()
+                    .any(|t| matches!(t, HitTarget::AncLevel(_))),
                 "{mode:?} has no level to set"
             );
         }
     }
 
     #[test]
-    fn level_positions_round_trip_at_every_step() {
-        let t = LevelTrack {
-            x0: 18.0,
-            x1: 324.0,
-            y: 0.0,
-        };
-        for level in 1..=4u8 {
-            assert_eq!(t.level_at(t.x_for(level)), level, "level {level}");
-        }
-    }
-
-    #[test]
-    fn a_click_between_dots_snaps_to_the_nearest_level() {
-        // The common case: the track is 4 dots wide and a click almost never
-        // lands exactly on one. Truncating instead of rounding would bias every
-        // click downward, which a round-trip over exact tick positions cannot
-        // detect.
-        let t = LevelTrack {
-            x0: 0.0,
-            x1: 300.0,
-            y: 0.0,
-        };
-        // Dots are 100 px apart on this track.
-        assert_eq!(t.level_at(t.x_for(2) + 60.0), 3, "60% of the way to 3");
-        assert_eq!(t.level_at(t.x_for(2) + 40.0), 2, "40% of the way to 3");
-        assert_eq!(t.level_at(t.x_for(3) - 60.0), 2);
-    }
-
-    #[test]
-    fn level_positions_clamp_to_the_observed_four() {
-        let t = LevelTrack {
-            x0: 18.0,
-            x1: 324.0,
-            y: 0.0,
-        };
-        assert_eq!(t.level_at(-500.0), 1);
-        assert_eq!(t.level_at(9999.0), 4);
+    fn outside_anc_the_panel_says_the_level_is_kept() {
+        let hint = "Kept by the headset for when ANC is on again.";
+        assert!(texts(&build(&in_mode(NoiseMode::Off, 2), View::Main)).contains(&hint));
+        assert!(!texts(&build(&in_mode(NoiseMode::Anc, 2), View::Main)).contains(&hint));
     }
 
     #[test]
@@ -2168,105 +2225,244 @@ mod tests {
         };
         assert_eq!(at(NoiseMode::Off, 4), "Off");
         assert_eq!(at(NoiseMode::Anc, 3), "ANC 3");
-        // Ambient has no level, so naming one here would state a fact the
-        // captures contradict.
         assert_eq!(at(NoiseMode::Ambient, 4), "Ambient");
         assert_eq!(at(NoiseMode::Unrecognised(0x02), 4), "--");
         assert_eq!(format_noise(None), "--");
     }
 
-    /// x of the knob on the level row. Scoped by row, because the game/chat
-    /// slider's knob has the same radius and would otherwise be picked up.
-    fn knob_x(p: &Panel, row_y: f32) -> Option<f32> {
-        p.primitives.iter().find_map(|prim| match prim {
-            Primitive::Circle { cx, cy, r, .. }
-                if (*r - KNOB_R).abs() < 0.01 && (*cy - row_y).abs() < 0.01 =>
-            {
-                Some(*cx)
-            }
-            _ => None,
-        })
-    }
+    // ---- equalizer ---------------------------------------------------------
 
-    /// The level row's y, taken from the one mode that exposes its geometry.
-    /// The section is laid out identically in every mode by design, which is
-    /// what stops the panel jumping when the mode changes.
-    fn level_row_y() -> f32 {
-        build(
-            &in_mode(NoiseMode::Anc, 2),
-            View::Main,
-            SliderParam::GameChat,
-            None,
-        )
-        .level_track
-        .expect("anc exposes the track")
-        .y
+    #[test]
+    fn the_main_view_offers_presets_and_the_way_to_the_bands() {
+        let p = build(&connected(), View::Main);
+        for slot in 0..4 {
+            assert!(targets(&p).contains(&HitTarget::EqPreset(slot)));
+        }
+        assert!(targets(&p).contains(&HitTarget::OpenEq));
+        assert!(p.eq_graph.is_none(), "bands are edited in their own view");
+        assert_eq!(format_eq(connected().eq), "Game");
     }
 
     #[test]
-    fn the_retained_level_stays_visible_in_every_mode() {
-        // The device keeps byte 1 while off and while in ambient, and lands on
-        // it when ANC comes back. Hiding it would make the panel claim the
-        // level is unknown when the device is telling us exactly what it is.
-        let anc = build(
-            &in_mode(NoiseMode::Anc, 2),
-            View::Main,
-            SliderParam::GameChat,
-            None,
-        );
-        let want = anc.level_track.unwrap().x_for(2);
-        let row = level_row_y();
+    fn eq_graph_maps_both_ways() {
+        let p = build(&connected(), View::Equalizer);
+        let g = p.eq_graph.expect("live with a writable slot active");
+        for band in 0..BANDS_HZ.len() {
+            assert_eq!(g.band_at(g.x_for(band)), band);
+        }
+        for db in -6..=6 {
+            assert_eq!(g.db_at(g.y_for(db)), db);
+        }
+        assert_eq!(g.db_at(g.top - 50.0), 6);
+        assert_eq!(g.db_at(g.bottom + 50.0), -6);
+    }
 
-        for mode in [NoiseMode::Off, NoiseMode::Ambient] {
-            let p = build(&in_mode(mode, 2), View::Main, SliderParam::GameChat, None);
-            let x = knob_x(&p, row).unwrap_or_else(|| panic!("{mode:?} drew no level knob"));
-            assert!((x - want).abs() < 0.01, "{mode:?} knob at {x}, want {want}");
+    #[test]
+    fn eq_bands_take_no_input_when_unknown_or_on_an_unwritten_slot() {
+        let mut s = connected();
+        s.eq = None;
+        assert!(build(&s, View::Equalizer).eq_graph.is_none());
+        assert_eq!(format_eq(None), "--");
+
+        s.eq = Some(EqTable {
+            slot: 4,
+            bands: [0; 10],
+        });
+        let p = build(&s, View::Equalizer);
+        assert!(p.eq_graph.is_none(), "slot 4 was never written");
+        assert!(texts(&p).iter().any(|t| t.starts_with("Slot 4 is active")));
+        assert_eq!(format_eq(s.eq), "Slot 4");
+    }
+
+    // ---- microphone and battery -------------------------------------------
+
+    #[test]
+    fn the_mic_tile_names_who_is_muting() {
+        let at = |hw, os| {
+            mic_source(&HeadsetState {
+                mic_mute_hardware: Some(hw),
+                mic_mute_os: Some(os),
+                ..connected()
+            })
+        };
+        assert_eq!(at(false, false), "Click to mute in Windows");
+        assert_eq!(at(false, true), "In Windows · click to unmute");
+        assert_eq!(at(true, false), "By the headset switch");
+        assert_eq!(at(true, true), "Headset switch and Windows");
+    }
+
+    #[test]
+    fn a_click_is_offered_only_when_it_changes_what_is_shown() {
+        let p = |hw, os| {
+            build(
+                &HeadsetState {
+                    mic_mute_hardware: Some(hw),
+                    mic_mute_os: Some(os),
+                    ..connected()
+                },
+                View::Main,
+            )
+        };
+        assert!(targets(&p(false, false)).contains(&HitTarget::MutePill));
+        assert!(targets(&p(false, true)).contains(&HitTarget::MutePill));
+        // Software cannot release the switch, so muted by it alone, a click
+        // would change nothing visible.
+        assert!(!targets(&p(true, false)).contains(&HitTarget::MutePill));
+        // Muted by both, the click clears the Windows half.
+        assert!(targets(&p(true, true)).contains(&HitTarget::MutePill));
+    }
+
+    #[test]
+    fn a_low_battery_is_drawn_in_the_danger_colour_unless_charging() {
+        let c = DARK;
+        let at = |pct, charging| {
+            battery_color(
+                &HeadsetState {
+                    battery: Some(pct),
+                    charging,
+                    ..connected()
+                },
+                &c,
+            )
+        };
+        assert_eq!(at(15, None), c.danger);
+        assert_eq!(at(16, None), c.text);
+        assert_eq!(at(10, Some(true)), c.text);
+        let unknown = HeadsetState {
+            connected: Some(false),
+            ..connected()
+        };
+        assert_eq!(battery_color(&unknown, &c), c.muted);
+    }
+
+    // ---- connection states -------------------------------------------------
+
+    #[test]
+    fn a_disconnected_panel_offers_no_headset_controls() {
+        let mut s = connected();
+        s.connected = Some(false);
+        let p = build(&s, View::Main);
+        for t in targets(&p) {
+            assert!(
+                matches!(t, HitTarget::Gear | HitTarget::Refresh),
+                "{t:?} must not be clickable while disconnected"
+            );
+        }
+        assert!(p.tracks.is_empty());
+    }
+
+    #[test]
+    fn a_disconnected_panel_shows_no_stale_values() {
+        // The fixture still holds the last values read; none may be drawn.
+        let mut s = connected();
+        s.connected = Some(false);
+        let p = build(&s, View::Main);
+        let t = texts(&p);
+        for stale in ["49%", "Balanced", "ANC 3", "Game", "Live"] {
+            assert!(!t.contains(&stale), "{stale} drawn while disconnected");
         }
     }
 
     #[test]
-    fn an_unrecognised_mode_draws_no_level_at_all() {
-        // Byte 1's meaning is only established for the three observed modes.
-        let p = build(
-            &in_mode(NoiseMode::Unrecognised(0x02), 2),
-            View::Main,
-            SliderParam::GameChat,
-            None,
-        );
-        assert_eq!(knob_x(&p, level_row_y()), None);
+    fn a_silent_dongle_is_not_reported_as_searching_or_connected() {
+        let mut s = connected();
+        s.dongle_silent = true;
+        let p = build(&s, View::Main);
+        let t = texts(&p);
+        assert!(!t.contains(&"SEARCHING"), "{t:?}");
+        assert!(!t.iter().any(|x| x.starts_with("CONNECTED")), "{t:?}");
+        assert!(t
+            .iter()
+            .any(|x| x.contains("Unplug it and plug it back in")));
     }
 
     #[test]
-    fn the_settings_view_offers_all_three_appearance_choices() {
-        let p = build(&connected(), View::Settings, SliderParam::GameChat, None);
-        let ts = targets(&p);
+    fn the_banner_appears_only_when_warranted() {
+        let with = build(&connected(), View::Main);
+        let mut s = connected();
+        s.warn_vendor_software = false;
+        let without = build(&s, View::Main);
+        assert!(with.height > without.height);
+    }
+
+    // ---- views -------------------------------------------------------------
+
+    #[test]
+    fn only_the_main_view_offers_the_gear_and_every_other_view_back() {
+        let main = build(&connected(), View::Main);
+        assert!(targets(&main).contains(&HitTarget::Gear));
+        for view in [
+            View::Equalizer,
+            View::Settings,
+            View::Output(Slot::Fallback),
+        ] {
+            let p = build(&connected(), view);
+            assert!(!targets(&p).contains(&HitTarget::Gear), "{view:?}");
+            assert!(targets(&p).contains(&HitTarget::Back), "{view:?}");
+            assert!(p.tracks.is_empty(), "{view:?} has no slider");
+        }
+    }
+
+    #[test]
+    fn settings_offers_every_toggle() {
+        let p = build(&connected(), View::Settings);
         for want in [
+            HitTarget::ToggleStartup,
+            HitTarget::ToggleWarning,
+            HitTarget::ToggleLowBattery,
+            HitTarget::ToggleHotkeys,
+            HitTarget::ToggleOutputSwitch,
+            HitTarget::ToggleSplit,
+            HitTarget::OpenOutputPicker(Slot::Fallback),
             HitTarget::AppearanceSystem,
             HitTarget::AppearanceDark,
             HitTarget::AppearanceLight,
         ] {
-            assert!(ts.contains(&want), "{want:?} is not reachable");
+            assert!(targets(&p).contains(&want), "{want:?} missing");
         }
     }
 
     #[test]
-    fn the_appearance_segments_do_not_overlap() {
-        let p = build(&connected(), View::Settings, SliderParam::GameChat, None);
-        let seg = |t: HitTarget| p.hits.iter().find(|(_, h)| *h == t).expect("present").0;
-        let (a, b, c) = (
-            seg(HitTarget::AppearanceSystem),
-            seg(HitTarget::AppearanceDark),
-            seg(HitTarget::AppearanceLight),
+    fn no_two_settings_regions_overlap() {
+        let p = build(&connected(), View::Settings);
+        for (i, (a, ta)) in p.hits.iter().enumerate() {
+            for (b, tb) in &p.hits[i + 1..] {
+                let overlap =
+                    a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+                assert!(!overlap, "{ta:?} overlaps {tb:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_wheel_is_offered_only_on_the_pc_dongle_with_a_known_value() {
+        let mut s = connected();
+        s.wheel = Some(0x00);
+        assert!(!targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));
+        s.product_id = Some(crate::state::PC_DONGLE);
+        assert!(targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));
+        s.wheel = None;
+        assert!(!targets(&build(&s, View::Settings)).contains(&HitTarget::Wheel(0x00)));
+    }
+
+    /// The channel rows follow the split toggle, whichever way the machine
+    /// running this has it set.
+    #[test]
+    fn the_channel_rows_are_shown_exactly_when_the_split_is_on() {
+        let p = build(&connected(), View::Settings);
+        let split_on = crate::settings_split_game_and_chat();
+        assert_eq!(
+            targets(&p).contains(&HitTarget::OpenOutputPicker(Slot::Game)),
+            split_on
         );
-        assert!(a.right() <= b.x, "system overlaps dark");
-        assert!(b.right() <= c.x, "dark overlaps light");
+        assert_eq!(
+            targets(&p).contains(&HitTarget::OpenOutputPicker(Slot::Chat)),
+            split_on
+        );
     }
 
     #[test]
     fn the_appearance_subtitle_says_what_actually_resolved() {
-        // AUTO must not be a black box: a user whose Windows is dark and who
-        // picks AUTO should be able to see why the panel stayed dark.
-        use headset_protocol as _;
         assert_eq!(appearance_subtitle(Appearance::Light), "Light theme");
         assert_eq!(appearance_subtitle(Appearance::Dark), "Dark theme");
         let s = appearance_subtitle(Appearance::System);
@@ -2274,207 +2470,39 @@ mod tests {
         assert!(s.ends_with("light") || s.ends_with("dark"), "{s}");
     }
 
-    #[test]
-    fn a_disconnected_headset_offers_no_noise_controls() {
-        let off = HeadsetState {
-            connected: Some(false),
-            noise: None,
-            ..connected()
-        };
-        let p = build(&off, View::Main, SliderParam::GameChat, None);
-        for t in [
-            HitTarget::NoiseOff,
-            HitTarget::NoiseAnc,
-            HitTarget::NoiseAmbient,
-            HitTarget::NoiseLevel,
-        ] {
-            assert!(!targets(&p).contains(&t), "{t:?} must not hit-test");
-        }
-    }
-
-    #[test]
-    fn every_interactive_target_is_hittable_in_the_main_view() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
-        for want in [
-            HitTarget::Gear,
-            HitTarget::MutePill,
-            HitTarget::Switcher,
-            HitTarget::SliderTrack,
-            HitTarget::Refresh,
-        ] {
-            let found = p.hits.iter().any(|(_, t)| *t == want);
-            assert!(found, "{want:?} has no hit region");
-        }
-    }
-
-    #[test]
-    fn clicking_the_knob_position_hits_the_track() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
-        let g = p.track.unwrap();
-        assert_eq!(p.hit(g.x_for(10), g.y), Some(HitTarget::SliderTrack));
-    }
-
-    #[test]
-    fn a_disconnected_panel_offers_no_controls() {
-        let mut s = connected();
-        s.connected = Some(false);
-        s.battery = None;
-        s.sidetone = None;
-        s.game_chat = None;
-        let p = build(&s, View::Main, SliderParam::Sidetone, None);
-        for banned in [
-            HitTarget::MutePill,
-            HitTarget::Switcher,
-            HitTarget::SliderTrack,
-        ] {
-            assert!(
-                !p.hits.iter().any(|(_, t)| *t == banned),
-                "{banned:?} must not be clickable while disconnected"
-            );
-        }
-        // Gear and Refresh stay available: both work without the headset.
-        assert!(p.hits.iter().any(|(_, t)| *t == HitTarget::Gear));
-        assert!(p.hits.iter().any(|(_, t)| *t == HitTarget::Refresh));
-    }
-
-    #[test]
-    fn a_hardware_muted_mic_is_not_clickable() {
-        let mut s = connected();
-        s.mic_mute_hardware = Some(true);
-        let p = build(&s, View::Main, SliderParam::Sidetone, None);
-        assert!(
-            !p.hits.iter().any(|(_, t)| *t == HitTarget::MutePill),
-            "software cannot release a hardware switch, so it must not offer to"
-        );
-    }
-
-    #[test]
-    fn the_banner_appears_only_when_warranted() {
-        let with = build(&connected(), View::Main, SliderParam::Sidetone, None);
-        let mut s = connected();
-        s.warn_vendor_software = false;
-        let without = build(&s, View::Main, SliderParam::Sidetone, None);
-        assert!(
-            with.height > without.height,
-            "the banner should make the panel taller"
-        );
-    }
-
-    #[test]
-    fn settings_view_exposes_both_toggles_and_back() {
-        let p = build(&connected(), View::Settings, SliderParam::Sidetone, None);
-        for want in [
-            HitTarget::ToggleStartup,
-            HitTarget::ToggleWarning,
-            HitTarget::ToggleLowBattery,
-            HitTarget::ToggleHotkeys,
-            HitTarget::Back,
-        ] {
-            assert!(p.hits.iter().any(|(_, t)| *t == want), "{want:?} missing");
-        }
-        assert!(p.track.is_none(), "settings has no slider");
-    }
-
-    #[test]
-    fn settings_offers_the_output_switch_and_a_way_to_choose_a_device() {
-        let p = build(&connected(), View::Settings, SliderParam::Sidetone, None);
-        for want in [
-            HitTarget::ToggleOutputSwitch,
-            HitTarget::ToggleSplit,
-            HitTarget::OpenOutputPicker(Slot::Fallback),
-        ] {
-            assert!(p.hits.iter().any(|(_, t)| *t == want), "{want:?} missing");
-        }
-    }
-
-    #[test]
-    fn the_picker_row_is_reachable_even_with_the_switch_turned_off() {
-        // The row is what makes the toggle mean anything, so hiding it until
-        // the toggle is on would leave a switch with nothing to switch to.
-        let p = build(&connected(), View::Settings, SliderParam::Sidetone, None);
-        let row = p
-            .hits
-            .iter()
-            .find(|(_, t)| *t == HitTarget::OpenOutputPicker(Slot::Fallback))
-            .expect("the picker row must always be present")
-            .0;
-        assert!(row.w > 0.0 && row.h > 0.0);
-    }
-
-    /// The channel rows follow the split toggle, and the toggle is what reveals
-    /// them -- so whichever way the machine running this has it set, the two
-    /// have to agree. A pair of rows shown with the split off would be inert
-    /// controls; a split turned on with no rows would be a setting that cannot
-    /// be finished.
-    #[test]
-    fn the_channel_rows_are_shown_exactly_when_the_split_is_on() {
-        let p = build(&connected(), View::Settings, SliderParam::Sidetone, None);
-        let shown = |slot| {
-            p.hits
-                .iter()
-                .any(|(_, t)| *t == HitTarget::OpenOutputPicker(slot))
-        };
-        let split_on = crate::settings_split_game_and_chat();
-        assert_eq!(shown(Slot::Game), split_on);
-        assert_eq!(shown(Slot::Chat), split_on);
-    }
-
-    /// The three slots are chosen from one picker drawing one list, so the only
-    /// thing telling a user which choice they are making is the wording. Two
-    /// slots sharing a title or a heading would make that guesswork.
+    /// The three slots are chosen from one picker drawing one list, so the
+    /// wording is all that tells a user which choice they are making.
     #[test]
     fn the_three_slots_are_told_apart_wherever_they_are_named() {
         let slots = [Slot::Fallback, Slot::Game, Slot::Chat];
-        let titles: std::collections::BTreeSet<&str> =
-            slots.iter().map(|s| slot_title(*s)).collect();
-        let captions: std::collections::BTreeSet<&str> =
-            slots.iter().map(|s| slot_caption(*s)).collect();
-        assert_eq!(titles.len(), slots.len(), "{titles:?}");
-        assert_eq!(captions.len(), slots.len(), "{captions:?}");
-        // The heading is where a channel says which Windows role it takes, so
-        // it has to at least name the channel.
-        assert!(slot_caption(Slot::Game).contains("GAME"));
-        assert!(slot_caption(Slot::Chat).contains("CHAT"));
+        for f in [slot_title, slot_subtitle, slot_note] {
+            let set: std::collections::BTreeSet<&str> = slots.iter().map(|s| f(*s)).collect();
+            assert_eq!(set.len(), slots.len(), "{set:?}");
+        }
     }
 
     #[test]
     fn the_output_subtitle_distinguishes_unset_from_unplugged() {
-        // Three different facts, and collapsing any two of them misleads: no
-        // choice made, a choice that is live, and a choice that is currently
-        // absent from the machine.
         assert_eq!(
             output_choice_subtitle(Slot::Fallback, None),
             "Choose a device"
         );
         assert_eq!(
-            output_choice_subtitle(Slot::Fallback, Some(("Speakers (Realtek(R) Audio)", true))),
-            "Speakers (Realtek(R) Audio)"
+            output_choice_subtitle(Slot::Fallback, Some(("Speakers", true))),
+            "Speakers"
         );
-        let gone =
-            output_choice_subtitle(Slot::Fallback, Some(("Speakers (Realtek(R) Audio)", false)));
-        assert!(gone.starts_with("Speakers (Realtek(R) Audio)"), "{gone}");
-        assert!(gone.contains("not connected"), "{gone}");
-
-        // An unanswered channel says which channel it is waiting on: three
-        // rows all reading "Choose a device" would not.
+        let gone = output_choice_subtitle(Slot::Fallback, Some(("Speakers", false)));
+        assert!(gone.starts_with("Speakers") && gone.contains("not connected"));
         let prompts: std::collections::BTreeSet<String> = [Slot::Fallback, Slot::Game, Slot::Chat]
             .iter()
             .map(|s| output_choice_subtitle(*s, None))
             .collect();
-        assert_eq!(prompts.len(), 3, "{prompts:?}");
+        assert_eq!(prompts.len(), 3);
     }
 
     #[test]
     fn the_picker_view_lists_ids_in_the_order_it_drew_them() {
-        // Off Windows the device list is empty, so this pins the invariant that
-        // holds either way: one id recorded per drawn choice, in the same order.
-        // A mismatch is how a click selects a device the user did not see.
-        let p = build(
-            &connected(),
-            View::Output(Slot::Fallback),
-            SliderParam::Sidetone,
-            None,
-        );
+        let p = build(&connected(), View::Output(Slot::Fallback));
         let choices: Vec<usize> = p
             .hits
             .iter()
@@ -2484,98 +2512,12 @@ mod tests {
             })
             .collect();
         assert_eq!(choices.len(), p.output_ids.len());
-        assert!(
-            choices.iter().enumerate().all(|(n, i)| n == *i),
-            "choice indices must be positional: {choices:?}"
-        );
+        assert!(choices.iter().enumerate().all(|(n, i)| n == *i));
     }
 
     #[test]
-    fn the_picker_view_can_always_be_left() {
-        // A view with a list that may be empty still needs a way out.
-        let p = build(
-            &connected(),
-            View::Output(Slot::Fallback),
-            SliderParam::Sidetone,
-            None,
-        );
-        assert!(p.hits.iter().any(|(_, t)| *t == HitTarget::Back));
-        assert!(p.track.is_none(), "the picker has no slider");
-    }
-
-    #[test]
-    fn only_the_main_view_offers_the_gear() {
-        // Settings and the picker are both places you arrive at, so both show
-        // Back. Offering Gear inside Settings would be a button to where you are.
-        let main = build(&connected(), View::Main, SliderParam::Sidetone, None);
-        assert!(main.hits.iter().any(|(_, t)| *t == HitTarget::Gear));
-        for view in [View::Settings, View::Output(Slot::Fallback)] {
-            let p = build(&connected(), view, SliderParam::Sidetone, None);
-            assert!(
-                !p.hits.iter().any(|(_, t)| *t == HitTarget::Gear),
-                "{view:?} must not offer the gear"
-            );
-        }
-    }
-
-    #[test]
-    fn a_silent_dongle_is_not_reported_as_searching() {
-        // The whole point of the state: SEARCHING is what the panel shows
-        // while starting up, so leaving a wedged dongle on it gave the user no
-        // way to tell a cold start from a dongle that had stopped answering.
-        let mut s = connected();
-        s.connected = None;
-        s.dongle_silent = true;
-        let p = build(&s, View::Main, SliderParam::GameChat, None);
-        let text: Vec<&str> = p
-            .primitives
-            .iter()
-            .filter_map(|prim| match prim {
-                Primitive::Text { text, .. } => Some(text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(
-            !text.contains(&"SEARCHING"),
-            "a silent dongle must not read as SEARCHING: {text:?}"
-        );
-        assert!(
-            text.iter()
-                .any(|t| t.contains("Unplug it and plug it back in")),
-            "the panel should name the remedy: {text:?}"
-        );
-    }
-
-    #[test]
-    fn a_silent_dongle_outranks_a_stale_connected_reading() {
-        // `connected` may still hold the last value read before the dongle went
-        // quiet. Showing CONNECTED over a channel that answers nothing is the
-        // worst of the options.
-        let mut s = connected();
-        s.dongle_silent = true;
-        let p = build(&s, View::Main, SliderParam::GameChat, None);
-        let has_connected = p.primitives.iter().any(
-            |prim| matches!(prim, Primitive::Text { text, .. } if text.starts_with("CONNECTED")),
-        );
-        assert!(!has_connected, "a silent dongle must not read as CONNECTED");
-    }
-
-    #[test]
-    fn preview_overrides_the_device_value_while_dragging() {
-        let p = build(&connected(), View::Main, SliderParam::GameChat, Some(17));
-        let has_text = p
-            .primitives
-            .iter()
-            .any(|prim| matches!(prim, Primitive::Text { text, .. } if text == "Chat +7"));
-        assert!(
-            has_text,
-            "the dragged value should be shown, not the stored one"
-        );
-    }
-
-    #[test]
-    fn the_panel_is_the_measured_width() {
-        let p = build(&connected(), View::Main, SliderParam::Sidetone, None);
+    fn the_panel_is_the_specified_width() {
+        let p = build(&connected(), View::Main);
         match p.primitives.first() {
             Some(Primitive::RoundRect { rect, .. }) => {
                 assert_eq!(rect.w, 342.0);
@@ -2583,5 +2525,12 @@ mod tests {
             }
             other => panic!("expected the panel background first, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn wrapped_text_gets_room_for_every_line() {
+        assert_eq!(text_h("short", 12.0, 300.0), 17.0);
+        assert!(text_h(&"word ".repeat(40), 12.0, 300.0) >= 3.0 * 17.0);
+        assert_eq!(text_h("a\nb", 11.0, 300.0), 2.0 * 16.0);
     }
 }

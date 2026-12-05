@@ -352,14 +352,14 @@ impl Renderer {
             } => {
                 let fmt = self.text_format(*size, *weight, *align)?;
                 let b = self.brush(rt, *color)?;
-                // Letter-spacing is emulated by inserting thin spaces, which is
+                // Letter-spacing is emulated by inserting hair spaces, which is
                 // enough for the two tracked-out captions and avoids the
                 // typography API for a cosmetic detail.
                 let shown = if *tracking > 0.5 {
                     text.chars()
                         .map(|c| c.to_string())
                         .collect::<Vec<_>>()
-                        .join("\u{2009}")
+                        .join("\u{200A}")
                 } else {
                     text.clone()
                 };
@@ -389,7 +389,8 @@ impl Renderer {
             DWRITE_FONT_WEIGHT(weight as i32),
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
-            size * 96.0 / 72.0,
+            // Theme sizes are logical px, which is what DirectWrite calls DIPs.
+            size,
             &HSTRING::from("en-us"),
         )?;
         fmt.SetTextAlignment(match align {

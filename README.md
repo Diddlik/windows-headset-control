@@ -222,7 +222,7 @@ answer, the app shows the headset as off; it does not ask you to replug the dong
 
 ## Good to know
 
-It's a **beta**. It works on the author's V3 Pro and is covered by a few hundred tests,
+It works on the author's V3 Pro and is covered by a few hundred tests,
 but it speaks a reconstructed protocol. **V2 Pro support has not been tested on hardware
 by this project**; it is built from m0n0rail's captures and needs confirming on a real
 headset. Reports are welcome in the issues.

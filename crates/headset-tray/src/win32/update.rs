@@ -144,7 +144,10 @@ pub fn check(hwnd: isize, done: usize) {
     std::thread::spawn(move || {
         let _ = crate::settings::set_last_update_check(now());
         let status = match get(&update::feed_path()) {
-            Ok(body) => update::outcome(update::newest_in_feed(&String::from_utf8_lossy(&body))),
+            Ok(body) => update::outcome(update::newest_in_feed(
+                &String::from_utf8_lossy(&body),
+                update::on_prerelease(),
+            )),
             Err(e) => Status::Failed(e),
         };
         tracing::info!("update check: {status:?}");
@@ -231,7 +234,7 @@ mod tests {
     #[ignore]
     fn the_live_feed_names_a_release() {
         let body = super::get(&crate::update::feed_path()).unwrap();
-        let tag = crate::update::newest_in_feed(&String::from_utf8_lossy(&body));
+        let tag = crate::update::newest_in_feed(&String::from_utf8_lossy(&body), true);
         println!("newest: {tag:?}");
         assert!(tag.is_some());
         let exe = super::get(&crate::update::asset_path(

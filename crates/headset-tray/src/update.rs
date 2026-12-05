@@ -95,8 +95,7 @@ impl PartialOrd for Version {
 /// The newest release tag in the feed. Every `/releases/tag/<tag>` link
 /// counts; the order of the feed is not relied on. Pre-releases count only
 /// for a build that is one itself: a stable install stays on stable.
-pub fn newest_in_feed(feed: &str) -> Option<String> {
-    let pre = Version::parse(current()).is_some_and(|v| !v.pre.is_empty());
+pub fn newest_in_feed(feed: &str, pre: bool) -> Option<String> {
     let marker = format!("/{REPO}/releases/tag/");
     feed.match_indices(&marker)
         .filter_map(|(i, _)| {
@@ -177,6 +176,11 @@ pub fn set_status(s: Status) {
     }
 }
 
+/// Whether this build is a pre-release, and so is offered pre-releases.
+pub fn on_prerelease() -> bool {
+    Version::parse(current()).is_some_and(|v| !v.pre.is_empty())
+}
+
 /// What a finished check means: the newest tag, against this build.
 pub fn outcome(newest: Option<String>) -> Status {
     let here = Version::parse(current()).expect("the crate version is semver");
@@ -225,8 +229,18 @@ mod tests {
             <entry><link rel="alternate" href="https://github.com/{REPO}/releases/tag/v0.3.0-beta.2"/></entry>
             <entry><link href="https://github.com/other/repo/releases/tag/v9.0.0"/></entry></feed>"#
         );
-        assert_eq!(newest_in_feed(&feed).as_deref(), Some("v0.3.0-beta.10"));
-        assert_eq!(newest_in_feed("<feed></feed>"), None);
+        assert_eq!(
+            newest_in_feed(&feed, true).as_deref(),
+            Some("v0.3.0-beta.10")
+        );
+        assert_eq!(newest_in_feed("<feed></feed>", true), None);
+        // A stable install skips the betas: here, the only stable release.
+        let with_stable = feed.replace("v0.3.0-beta.1\"", "v0.2.0\"");
+        assert_eq!(
+            newest_in_feed(&with_stable, false).as_deref(),
+            Some("v0.2.0")
+        );
+        assert_eq!(newest_in_feed(&feed, false), None);
     }
 
     #[test]

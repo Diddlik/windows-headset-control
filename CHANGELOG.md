@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+The first stable release of this fork: everything from the 0.3.0 betas, plus the
+changes below.
+
 ### Added
 
 - **Changes on screen.** When a setting changes on the headset (the wheel, the mic switch,

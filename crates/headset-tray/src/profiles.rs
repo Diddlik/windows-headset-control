@@ -291,6 +291,11 @@ impl Watcher {
         self.applied.as_ref()
     }
 
+    /// The file last loaded, if any.
+    pub fn file(&self) -> Option<&ProfileFile> {
+        self.file.as_ref()
+    }
+
     #[cfg(test)]
     fn with(file: ProfileFile) -> Watcher {
         Watcher {

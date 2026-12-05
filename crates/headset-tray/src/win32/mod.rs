@@ -114,6 +114,10 @@ const ID_EQ_BAND_BASE: usize = 400;
 const ID_OUTPUT_BASE: usize = 600;
 /// A headset in use: plus its index in `state.devices`.
 const ID_DEVICE_BASE: usize = 360;
+/// A vendor EQ curve to apply now: plus its index in `LIBRARY`.
+const ID_LIBRARY_BASE: usize = 370;
+/// A supported headset model: plus its index in `PROFILES`.
+const ID_HEADSET_BASE: usize = 390;
 /// An extra setting: plus `index * 20 + choice`, `choice` counting the
 /// setting's segments (off and on, for a toggle).
 const ID_EXTRA_BASE: usize = 900;
@@ -1307,10 +1311,7 @@ fn on_command(id: usize, ctx: &mut Ctx) {
             let _ = ctx.commands.send(Command::Refresh);
         }
         ID_OPEN_WINDOW => open_window(ctx),
-        ID_GAME_PROFILES => {
-            let now = crate::settings::game_profiles();
-            let _ = crate::settings::set_game_profiles(!now);
-        }
+        ID_GAME_PROFILES => apply_target(ctx, HitTarget::ToggleGameProfiles),
         ID_EDIT_PROFILES => edit_profiles(ctx),
         ID_STARTUP => {
             // Point the Run entry at the installed copy when there is one, so
@@ -1381,6 +1382,24 @@ fn on_command(id: usize, ctx: &mut Ctx) {
             let k = i - ID_EQ_BAND_BASE;
             set_eq_band(ctx, k / 13, (k % 13) as i8 - 6);
         }
+        i if (ID_LIBRARY_BASE..ID_LIBRARY_BASE + headset_protocol::LIBRARY.len()).contains(&i) => {
+            let l = &headset_protocol::LIBRARY[i - ID_LIBRARY_BASE];
+            let _ = ctx.commands.send(Command::ApplyProfile {
+                bands: l.bands,
+                preset_id: l.id,
+            });
+        }
+        i if (ID_HEADSET_BASE..ID_HEADSET_BASE + headset_device::PROFILES.len()).contains(&i) => {
+            let key = headset_device::PROFILES[i - ID_HEADSET_BASE].key;
+            let index = ctx
+                .state
+                .lock()
+                .ok()
+                .and_then(|s| s.devices.iter().position(|d| d.key == key));
+            if let Some(index) = index {
+                apply_target(ctx, HitTarget::Device(index as u8));
+            }
+        }
         i if (ID_DEVICE_BASE..ID_DEVICE_BASE + 10).contains(&i) => {
             apply_target(ctx, HitTarget::Device((i - ID_DEVICE_BASE) as u8));
         }
@@ -1432,11 +1451,29 @@ fn send_slider(ctx: &mut Ctx, param: SliderParam, v: u8) {
 /// Opens the main window with fresh values, as opening the panel does.
 fn open_window(ctx: &Ctx) {
     let _ = ctx.commands.send(Command::Refresh);
+    window::set_profiles(profiles_view(ctx));
     window::open(ctx.nid.hWnd.0 as isize, &shown_state(ctx));
 }
 
 fn update_window(ctx: &Ctx) {
+    window::set_profiles(profiles_view(ctx));
     window::update(&shown_state(ctx));
+}
+
+/// The game profiles as the window shows them. The file is read directly while
+/// the feature is off, because the watcher only loads it while on.
+fn profiles_view(ctx: &Ctx) -> window::ProfilesView {
+    let file = ctx.profiles.file().cloned().or_else(|| {
+        let path = crate::profiles::default_path()?;
+        let text = std::fs::read_to_string(path).ok()?;
+        crate::profiles::ProfileFile::parse(&text).ok()
+    });
+    window::ProfilesView {
+        on: crate::settings::game_profiles(),
+        applied: ctx.profiles.applied().map(|p| p.name.clone()),
+        file: file.or_else(|| Some(crate::profiles::ProfileFile::seed())),
+        error: ctx.profiles.error.clone(),
+    }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1790,6 +1827,13 @@ fn apply_target(ctx: &mut Ctx, target: HitTarget) {
                 refresh_views(ctx);
             }
         }
+        HitTarget::ToggleGameProfiles => {
+            let now = crate::settings::game_profiles();
+            if crate::settings::set_game_profiles(!now) {
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::EditProfiles => edit_profiles(ctx),
         HitTarget::ToggleHotkeys => {
             let now = crate::settings::hotkeys();
             if crate::settings::set_hotkeys(!now) {

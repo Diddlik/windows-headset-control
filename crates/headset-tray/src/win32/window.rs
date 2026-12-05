@@ -63,6 +63,97 @@ pub fn open(owner: isize, state: &HeadsetState) {
     });
 }
 
+/// What the Game profiles page shows. Set by the tray before every update,
+/// because the profiles live with the tray, not in the headset state.
+#[derive(Clone, Debug, Default)]
+pub struct ProfilesView {
+    pub on: bool,
+    pub applied: Option<String>,
+    pub file: Option<crate::profiles::ProfileFile>,
+    pub error: Option<String>,
+}
+
+thread_local! {
+    static PROFILES_VIEW: RefCell<ProfilesView> = RefCell::new(ProfilesView::default());
+}
+
+pub fn set_profiles(view: ProfilesView) {
+    PROFILES_VIEW.with(|v| *v.borrow_mut() = view);
+}
+
+/// The curve a profile names, for its row.
+fn curve_label(p: &crate::profiles::Profile) -> String {
+    match (&p.preset, p.bands) {
+        (_, Some(_)) => "Custom curve".into(),
+        (Some(key), None) => headset_protocol::library_preset(key)
+            .map_or_else(|| key.clone(), |l| l.name.to_string()),
+        (None, None) => "--".into(),
+    }
+}
+
+fn apply_profiles(w: &MainWindow, s: &HeadsetState) {
+    w.set_has_eq_profiles(s.caps.eq.as_ref().is_some_and(|e| e.profiles));
+    let v = PROFILES_VIEW.with(|v| v.borrow().clone());
+    w.set_profiles_on(v.on);
+    w.set_profiles_error(v.error.clone().unwrap_or_default().into());
+    let status = match (&v.applied, v.on) {
+        (_, false) => "Off. Turn it on to switch the EQ when a listed game starts.".to_string(),
+        (Some(name), true) => format!("In use now: {name}"),
+        (None, true) => "On. Waiting for a listed game, or for the headset.".to_string(),
+    };
+    w.set_profiles_status(status.into());
+    let file = v.file.unwrap_or_default();
+    w.set_profiles_default(file.default.clone().unwrap_or_default().into());
+    w.set_profile_rows(list(
+        file.profiles
+            .iter()
+            .map(|p| ProfileRow {
+                name: p.name.clone().into(),
+                games: if p.processes.is_empty() {
+                    "no game".into()
+                } else {
+                    p.processes.join(", ").into()
+                },
+                // Only when it says more than the name does.
+                curve: Some(curve_label(p))
+                    .filter(|c| *c != p.name)
+                    .map(|c| format!("curve: {c}"))
+                    .unwrap_or_default()
+                    .into(),
+                applied: v.on && v.applied.as_deref() == Some(p.name.as_str()),
+            })
+            .collect(),
+    ));
+    w.set_library(list(
+        headset_protocol::LIBRARY
+            .iter()
+            .map(|l| l.name.into())
+            .collect(),
+    ));
+    w.set_headsets(list(
+        headset_device::PROFILES
+            .iter()
+            .map(|p| {
+                let plugged = s.devices.iter().any(|d| d.key == p.key);
+                let active = s.device_key == Some(p.key);
+                HeadsetRow {
+                    name: p.name.into(),
+                    status: if active {
+                        "In use"
+                    } else if plugged {
+                        "Plugged in"
+                    } else {
+                        "Not plugged in"
+                    }
+                    .into(),
+                    can_use: plugged && !active,
+                    active,
+                }
+            })
+            .collect(),
+    ));
+}
+
 /// An extra's segments as `(value, label)`, in the order the window and the
 /// panel draw them.
 pub(super) fn extra_choices(e: &headset_driver::Extra) -> Vec<(u8, &'static str)> {
@@ -101,6 +192,10 @@ fn wire(w: &MainWindow, owner: isize) {
     w.on_set_wheel(move |i| post(owner, at(ID_WHEEL_BASE, i, 3)));
     w.on_toggle(move |i| post(owner, at(ID_TOGGLE_BASE, i, 5)));
     w.on_choose_device(move |i| post(owner, at(ID_DEVICE_BASE, i, 9)));
+    w.on_use_headset(move |i| post(owner, at(ID_HEADSET_BASE, i, 9)));
+    w.on_toggle_profiles(move || post(owner, ID_GAME_PROFILES));
+    w.on_edit_profiles(move || post(owner, ID_EDIT_PROFILES));
+    w.on_apply_library(move |i| post(owner, at(ID_LIBRARY_BASE, i, 19)));
     w.on_set_extra(move |i, c| post(owner, ID_EXTRA_BASE + at(0, i, 9) * 20 + at(0, c, 19)));
     w.on_set_appearance(move |i| post(owner, at(ID_APPEARANCE_BASE, i, 2)));
     w.on_choose_output(move |slot, i| {
@@ -260,6 +355,8 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
         .filter(|_| live && dongle)
         .and_then(|v| WHEEL_FUNCTIONS.iter().position(|(x, _)| *x == v));
     w.set_wheel_active(wheel.map_or(-1, |i| i as i32));
+
+    apply_profiles(w, s);
 
     // What the headset has; the rest is left out.
     let caps = &s.caps;

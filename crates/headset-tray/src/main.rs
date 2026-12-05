@@ -409,7 +409,16 @@ fn run_render_panel() {
         ("window-v2-overview", v2_state.clone(), 0),
         ("window-v2-sound", v2_state.clone(), 1),
         ("window-v2-headset", v2_state.clone(), 4),
+        ("window-profiles", base.clone(), 6),
+        ("window-v2-profiles", v2_state.clone(), 6),
     ];
+    // The game profiles as a fresh install has them, the Game preset in force.
+    headset_tray::win32::window::set_profiles(headset_tray::win32::window::ProfilesView {
+        on: true,
+        applied: Some("Apex Legends".into()),
+        file: Some(headset_tray::profiles::ProfileFile::seed()),
+        error: None,
+    });
     cases.push(("disconnected", off, View::Main));
 
     // States from the redesign brief that the fixtures above do not cover.

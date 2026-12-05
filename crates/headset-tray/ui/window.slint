@@ -17,6 +17,22 @@ export struct ExtraRow {
     value: string,
 }
 
+// One game profile from profiles.json.
+export struct ProfileRow {
+    name: string,
+    games: string,
+    curve: string,
+    applied: bool,
+}
+
+// One supported headset model, plugged in or not.
+export struct HeadsetRow {
+    name: string,
+    status: string,
+    can-use: bool,
+    active: bool,
+}
+
 export global Theme {
     in property <color> bg;
     in property <color> card;
@@ -661,6 +677,12 @@ export component MainWindow inherits Window {
     callback set-extra(int, int);
     // Index into `devices`.
     callback choose-device(int);
+    // Index into `headsets`.
+    callback use-headset(int);
+    callback toggle-profiles();
+    callback edit-profiles();
+    // Index into `library`.
+    callback apply-library(int);
     // By index: output switch, split, low battery, Synapse, hotkeys, startup.
     callback toggle(int);
     callback set-appearance(int);
@@ -683,6 +705,14 @@ export component MainWindow inherits Window {
     in property <[ExtraRow]> extras;
     in property <[string]> devices;
     in property <int> device-active: -1;
+    in property <[HeadsetRow]> headsets;
+    in property <bool> has-eq-profiles;
+    in property <bool> profiles-on;
+    in property <string> profiles-status;
+    in property <string> profiles-error;
+    in property <string> profiles-default;
+    in property <[ProfileRow]> profile-rows;
+    in property <[string]> library;
     in property <int> wheel-active: -1;
     in property <[bool]> toggles: [false, false, false, false, false, false];
     in property <string> switch-problem;
@@ -693,7 +723,17 @@ export component MainWindow inherits Window {
     in property <string> appearance-text;
     in property <string> version;
 
-    property <[string]> pages: ["Overview", "Sound", "Equalizer", "Output routing", "Headset", "App"];
+    // Page numbers stay as they were; Game profiles sits under Equalizer.
+    property <[string]> titles: ["Overview", "Sound", "Equalizer", "Output routing", "Headset", "App", "Game profiles"];
+    property <[{label: string, page: int}]> pages: [
+        { label: "Overview", page: 0 },
+        { label: "Sound", page: 1 },
+        { label: "Equalizer", page: 2 },
+        { label: "Game profiles", page: 6 },
+        { label: "Output routing", page: 3 },
+        { label: "Headset", page: 4 },
+        { label: "App", page: 5 },
+    ];
 
     HorizontalLayout {
         // ---- sidebar -------------------------------------------------------
@@ -760,11 +800,11 @@ export component MainWindow inherits Window {
 
                 VerticalLayout {
                     spacing: 2px;
-                    for p[i] in root.pages: NavItem {
-                        label: p;
-                        current: root.page == i;
+                    for p in root.pages: NavItem {
+                        label: p.label;
+                        current: root.page == p.page;
                         clicked => {
-                            root.page = i;
+                            root.page = p.page;
                         }
                     }
                 }
@@ -792,7 +832,7 @@ export component MainWindow inherits Window {
             HorizontalLayout {
                 spacing: 12px;
                 Text {
-                    text: root.pages[root.page];
+                    text: root.titles[root.page];
                     font-size: 22px;
                     font-weight: 600;
                     color: Theme.text;
@@ -1228,6 +1268,102 @@ export component MainWindow inherits Window {
                 }
             }
 
+            if root.page == 6 && !root.has-eq-profiles: Text {
+                text: "This headset has no equalizer the app can switch per game.";
+                font-size: 14px;
+                color: Theme.muted;
+                vertical-alignment: top;
+            }
+
+            if root.page == 6 && root.has-eq-profiles: VerticalLayout {
+                spacing: 12px;
+                alignment: start;
+                Card {
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+                        ToggleRow {
+                            title: "Game profiles";
+                            desc: root.profiles-status;
+                            problem: root.profiles-error;
+                            on: root.profiles-on;
+                            toggled => {
+                                root.toggle-profiles();
+                            }
+                        }
+                        Separator { }
+                        PickerRow {
+                            label: "Vendor EQ curve";
+                            value: "Choose...";
+                            options: root.library;
+                            picked(i) => {
+                                root.apply-library(i);
+                            }
+                        }
+                    }
+                }
+                Card {
+                    VerticalLayout {
+                        padding: 1px;
+                        for r[i] in root.profile-rows: Rectangle {
+                            height: 34px;
+                            background: r.applied ? Theme.seg : transparent;
+                            if i > 0: Rectangle {
+                                y: 0;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 10px;
+                                Text {
+                                    text: r.name + (r.name == root.profiles-default ? " (default)" : "");
+                                    font-size: 13px;
+                                    font-weight: r.applied ? 600 : 400;
+                                    color: r.applied ? Theme.accent : Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: r.games;
+                                    font-size: 11px;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: r.curve;
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                        Pressable {
+                            label: "Edit game profiles";
+                            height: 36px;
+                            background: self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
+                            clicked => {
+                                root.edit-profiles();
+                            }
+                            Rectangle {
+                                y: 0;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            Text {
+                                x: 16px;
+                                text: "Edit game profiles...  (opens profiles.json; changes apply on save)";
+                                font-size: 12px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
             if root.page == 3: VerticalLayout {
                 spacing: 16px;
                 Card {
@@ -1290,29 +1426,63 @@ export component MainWindow inherits Window {
             if root.page == 4: VerticalLayout {
                 spacing: 16px;
                 alignment: start;
-                if root.devices.length > 1: Card {
+                Card {
                     VerticalLayout {
-                        padding: 16px;
-                        spacing: 10px;
-                        Text {
-                            text: "Headset in use";
-                            font-size: 14px;
-                            color: Theme.text;
-                        }
-                        Text {
-                            text: "More than one supported headset is plugged in. The app talks to one at a time.";
-                            font-size: 12px;
-                            color: Theme.muted;
-                            wrap: word-wrap;
-                        }
+                        padding: 1px;
                         HorizontalLayout {
-                            alignment: start;
-                            Segmented {
-                                width: 420px;
-                                items: root.devices;
-                                active: root.device-active;
-                                picked(i) => {
-                                    root.choose-device(i);
+                            padding-left: 16px;
+                            height: 40px;
+                            Text {
+                                text: "Supported headsets";
+                                font-size: 14px;
+                                color: Theme.text;
+                                vertical-alignment: center;
+                            }
+                        }
+                        for h[i] in root.headsets: Rectangle {
+                            height: 48px;
+                            background: h.active ? Theme.seg : transparent;
+                            Rectangle {
+                                y: 0;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 12px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: h.name;
+                                    font-size: 14px;
+                                    font-weight: h.active ? 600 : 400;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: h.status;
+                                    font-size: 13px;
+                                    color: h.active ? Theme.live : Theme.muted;
+                                    vertical-alignment: center;
+                                }
+                                if h.can-use: Pressable {
+                                    label: "Use " + h.name;
+                                    width: 64px;
+                                    height: 30px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 8px;
+                                    border-width: 1px;
+                                    border-color: Theme.line;
+                                    clicked => {
+                                        root.use-headset(i);
+                                    }
+                                    Text {
+                                        text: "Use";
+                                        font-size: 13px;
+                                        color: Theme.text;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
                                 }
                             }
                         }

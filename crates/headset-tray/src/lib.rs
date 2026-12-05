@@ -63,6 +63,11 @@ pub fn settings_hotkeys() -> bool {
 }
 
 #[cfg(windows)]
+pub fn settings_game_profiles() -> bool {
+    settings::game_profiles()
+}
+
+#[cfg(windows)]
 pub fn settings_switch_output() -> bool {
     settings::switch_output_when_off()
 }
@@ -130,6 +135,11 @@ pub fn settings_warn_low_battery() -> bool {
 
 #[cfg(not(windows))]
 pub fn settings_hotkeys() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn settings_game_profiles() -> bool {
     false
 }
 

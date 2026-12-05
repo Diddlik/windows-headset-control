@@ -150,6 +150,10 @@ pub enum HitTarget {
     },
     /// One of the plugged-in headsets, by its index in `state.devices`.
     Device(u8),
+    /// Game profiles on or off.
+    ToggleGameProfiles,
+    /// Opens the game profiles file.
+    EditProfiles,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1541,8 +1545,9 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
     let problem = crate::settings_output_problem();
 
     // ---- which headset -----------------------------------------------------
-    // Only when there is a choice: one headset plugged in is simply used.
-    if state.devices.len() > 1 {
+    // Shown with one headset too, so it is clear which profile is in use; a
+    // second plugged-in headset adds a segment to switch to.
+    if !state.devices.is_empty() {
         group_caption(b, y, "HEADSET IN USE", None);
         let card = Rect::new(
             PAD,
@@ -1657,6 +1662,35 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
     );
 
     // ---- notifications & shortcuts -----------------------------------------
+    // ---- equalizer profiles ------------------------------------------------
+    if state.caps.eq.as_ref().is_some_and(|e| e.profiles) {
+        group_caption(b, y, "EQUALIZER", Some("per game"));
+        row_group(
+            b,
+            y,
+            &[Row {
+                title: "Game profiles",
+                desc: "Switch the EQ while a listed game runs.",
+                target: HitTarget::ToggleGameProfiles,
+                on: crate::settings_game_profiles(),
+                problem: None,
+                devices: Vec::new(),
+            }],
+        );
+        let btn = Rect::new(PAD, *y - GAP + 4.0, CONTENT_W, 32.0);
+        b.rrect(btn, SEG_BTN_RADIUS, None, Some(c.line));
+        b.text(
+            Rect::new(btn.x + 12.0, btn.y, btn.w - 24.0, btn.h),
+            "Edit game profiles...",
+            FS_SMALL,
+            W_REGULAR,
+            c.text,
+            Align::Left,
+        );
+        b.hits.push((btn, HitTarget::EditProfiles));
+        *y = btn.bottom() + GAP;
+    }
+
     group_caption(b, y, "NOTIFICATIONS & SHORTCUTS", None);
     row_group(
         b,

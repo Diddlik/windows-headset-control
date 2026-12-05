@@ -6,6 +6,21 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-beta.2] - 2026-12-05
+
+### Added
+
+- **Game profiles page** in the main window: switch them on or off, see every profile
+  with its games and which one is in use, open the file to edit it, and apply any of the
+  vendor EQ curves at once. The panel's settings gain a Game profiles switch too. Shown
+  only for a headset whose EQ takes a profile's curve.
+- **Supported headsets** on the window's Headset page: every model this app knows, and
+  whether it is in use, plugged in, or not plugged in, with **Use** to switch. The panel's
+  settings show the headset in use even when only one is plugged in.
+- **Release pipeline**: the release workflow can be started by hand for an existing tag,
+  takes its notes from this file, runs the tests first, and replaces the installer of a
+  release that already exists.
+
 ## [0.3.0-beta.1] - 2026-12-05
 
 First beta of this fork. Untested on V2 Pro hardware by this project.

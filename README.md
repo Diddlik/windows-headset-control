@@ -182,10 +182,16 @@ dongle, or do not disturb, auto power off and mic EQ on the V2 Pro.
 
 <img src="docs/images/window-v2-headset.png" alt="Main window, Headset page on the V2 Pro" width="440">
 
+The **Game profiles** page lists every profile with its games, shows the one in use,
+switches the feature on or off, and applies any vendor EQ curve at once.
+
+<img src="docs/images/window-profiles.png" alt="Main window, Game profiles page" width="440"> <img src="docs/images/window-headset.png" alt="Main window, Headset page with the supported headsets" width="440">
+
 ### More than one headset
 
-With two supported headsets plugged in, the panel's settings and the window's Headset
-page show **Headset in use**. Your choice is kept. A headset on its USB cable and through
+The window's Headset page lists every supported headset and whether it is in use,
+plugged in, or not plugged in. With two plugged in, **Use** switches, as does **Headset
+in use** in the panel's settings. Your choice is kept. A headset on its USB cable and through
 its own dongle counts once, and the cable wins.
 
 ### The BlackShark V2 Pro

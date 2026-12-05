@@ -599,7 +599,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Menu key and Shift+F10 produce on a focused icon. The classic
                 // menu is where Exit lives: the panel design has no room for it.
                 WM_CONTEXTMENU => {
-                    with_ctx(|ctx| show_menu(hwnd, ctx));
+                    show_menu(hwnd);
                 }
                 _ => {}
             }
@@ -1391,7 +1391,7 @@ fn wide(s: &str) -> Vec<u16> {
 /// Deliberately minimal: everything about the headset lives in the panel now.
 /// This exists because the panel design has nowhere sensible to put Exit, and a
 /// tray icon with no way to quit is hostile.
-unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
+unsafe fn show_menu(hwnd: HWND) {
     let Ok(menu) = CreatePopupMenu() else { return };
     let _ = AppendMenuW(
         menu,
@@ -1412,6 +1412,8 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
     let _ = GetCursorPos(&mut pt);
     // Required so the menu dismisses when focus moves elsewhere.
     let _ = SetForegroundWindow(hwnd);
+    // The modal menu dispatches WM_STATE while it is open. Leave CTX available
+    // so the window procedure can process those updates.
     let _ = TrackPopupMenu(
         menu,
         TPM_RIGHTALIGN | TPM_BOTTOMALIGN,
@@ -1422,7 +1424,6 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
         None,
     );
     let _ = DestroyMenu(menu);
-    let _ = ctx;
 }
 
 unsafe fn build_icon(battery: Option<u8>) -> windows::core::Result<HICON> {

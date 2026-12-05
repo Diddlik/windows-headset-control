@@ -274,7 +274,7 @@ fn refresh_all(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), D
     }
     // The EQ comes last and alone may fail: a missing answer here must not
     // take the battery and everything above off the screen with it.
-    match read_eq(s, state) {
+    match read_eq(s, state, None) {
         Err(e) if is_fatal(&e) => Err(e),
         Err(e) => {
             tracing::debug!("eq read failed: {e}");
@@ -297,10 +297,17 @@ fn read_eq_table(s: &mut ControlSession, slot: u8) -> Result<Option<EqTable>, De
     Ok(EqTable::from_payload(&frame.payload).filter(|t| t.slot == slot))
 }
 
-/// Finds the active slot through `0x60` byte 3, then reads its bands.
-fn read_eq(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), DeviceError> {
+/// Checks the slot just written first, then scans the other slots if needed.
+fn read_eq(
+    s: &mut ControlSession,
+    state: &mut HeadsetState,
+    preferred: Option<u8>,
+) -> Result<(), DeviceError> {
     state.eq = None;
-    for slot in READ_SLOTS {
+    for slot in preferred
+        .into_iter()
+        .chain(READ_SLOTS.filter(|&slot| Some(slot) != preferred))
+    {
         let entry = read_eq_entry(s, slot)?;
         if entry.first() == Some(&slot) && slot_is_active(&entry) == Some(true) {
             state.eq = read_eq_table(s, slot)?;
@@ -326,7 +333,7 @@ fn write_eq(
         let ack = s.exchange(&req, param, true)?;
         reject_unless_ok(&ack)?;
     }
-    read_eq(s, state)
+    read_eq(s, state, Some(table.slot))
 }
 
 fn apply(
@@ -533,29 +540,55 @@ mod tests {
     }
 
     #[test]
-    fn an_eq_write_is_the_observed_five_frames() {
+    fn eq_preset_switch_uses_the_observed_writes_and_checks_the_target_slot_first() {
         let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
         let info = resolve_control_device(&b).unwrap();
         let table = EqTable {
             slot: 2,
             bands: [3, 3, 3, -1, -4, -4, 2, 3, 3, 3],
         };
+        let payload = [2, 3, 3, 3, 0x81, 0x84, 0x84, 2, 3, 3, 3];
         for r in [
+            response(EQ_TABLE, false, &payload),
             response(EQ_SLOT, false, &[0x02, 0x03, 0x01, 0x00, 0x03, 0x00]),
             response(0x61, true, &[0x00]),
             response(EQ_TABLE, true, &[0x00]),
             response(EQ_SLOT, true, &[0x00]),
             response(0x61, true, &[0x00]),
             response(0x6B, true, &[0x00]),
+            response(EQ_SLOT, false, &[0x02, 0x03, 0x01, 0x01, 0x03, 0x00]),
+            response(EQ_TABLE, false, &payload),
         ] {
             b.push_read(&info.id, r);
         }
         let mut s = ControlSession::open(&b).unwrap();
         let mut state = HeadsetState::default();
-        // The read-back finds nothing more queued; only the writes matter here.
-        let _ = apply(&mut s, Command::SetEq(table), &mut state);
-        let params: Vec<u8> = b.writes().iter().map(|w| w[10]).collect();
-        assert_eq!(params, vec![0x60, 0xE1, 0x95, 0xE0, 0xE1, 0xEB, 0x60]);
+        apply(&mut s, Command::SelectEq(table.slot), &mut state).unwrap();
+        assert_eq!(state.eq, Some(table));
+        let writes = b.writes();
+        let params: Vec<u8> = writes.iter().map(|w| w[10]).collect();
+        assert_eq!(
+            params,
+            [0x15, 0x60, 0xE1, 0x95, 0xE0, 0xE1, 0xEB, 0x60, 0x15]
+        );
+        assert_eq!(writes[7][13], table.slot);
+    }
+
+    #[test]
+    fn eq_read_checks_other_slots_when_the_written_slot_is_inactive() {
+        let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
+        let info = resolve_control_device(&b).unwrap();
+        for r in [
+            response(EQ_SLOT, false, &[0x02, 0, 0, 0, 0, 0]),
+            response(EQ_SLOT, false, &[0x00, 0, 0, 0x01, 0, 0]),
+            response(EQ_TABLE, false, &[0; 11]),
+        ] {
+            b.push_read(&info.id, r);
+        }
+        let mut s = ControlSession::open(&b).unwrap();
+        let mut state = HeadsetState::default();
+        read_eq(&mut s, &mut state, Some(2)).unwrap();
+        assert_eq!(state.eq.unwrap().slot, 0);
     }
 
     #[test]

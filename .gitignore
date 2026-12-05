@@ -15,3 +15,6 @@ signing.env
 # USB captures may hold device serials; keep them local
 *.pcap
 *.pcapng
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/

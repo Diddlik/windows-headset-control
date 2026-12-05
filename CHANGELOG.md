@@ -17,7 +17,9 @@ All notable changes to this project are documented here. The format follows
   The sequence was captured over the cable and is sent the same way through the dongle.
 - **Main window (prototype)**, built with Slint: double-click the tray icon or pick
   *Open window* in its menu. The Overview page shows battery, microphone, connection and
-  a summary; the other five pages are placeholders.
+  a summary. The Sound page has the Game/Chat mix and sidetone sliders (sent on release,
+  or per arrow key) and noise control with the ANC level. The other four pages are
+  placeholders.
 
 ### Changed
 

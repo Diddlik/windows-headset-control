@@ -26,14 +26,13 @@ thread_local! {
 }
 
 /// Shows the window, creating it on first use.
-pub fn open(owner: isize, state: &HeadsetState, refresh: usize, mute: usize) {
+pub fn open(owner: isize, state: &HeadsetState) {
     WINDOW.with(|cell| {
         let mut cell = cell.borrow_mut();
         if cell.is_none() {
             match MainWindow::new() {
                 Ok(w) => {
-                    w.on_refresh(move || post(owner, refresh));
-                    w.on_toggle_mic(move || post(owner, mute));
+                    wire(&w, owner);
                     *cell = Some(w);
                 }
                 Err(e) => {
@@ -57,6 +56,19 @@ pub fn update(state: &HeadsetState) {
             apply(w, state);
         }
     });
+}
+
+/// Every control posts the `WM_COMMAND` id the tray already handles. Values
+/// arrive from Slint as `i32` and are clamped to what the id range accepts.
+fn wire(w: &MainWindow, owner: isize) {
+    use super::*;
+    let at = |base: usize, v: i32, max: u8| base + v.clamp(0, max as i32) as usize;
+    w.on_refresh(move || post(owner, ID_REFRESH));
+    w.on_toggle_mic(move || post(owner, ID_MUTE));
+    w.on_set_mix(move |v| post(owner, at(ID_GAMECHAT_BASE, v, GAMECHAT_MAX)));
+    w.on_set_side(move |v| post(owner, at(ID_SIDETONE_BASE, v, SIDETONE_MAX)));
+    w.on_set_noise(move |i| post(owner, at(ID_NOISE_BASE, i, 2)));
+    w.on_set_anc(move |l| post(owner, at(ID_ANC_BASE, l, 4).max(ID_ANC_BASE + 1)));
 }
 
 fn post(owner: isize, id: usize) {
@@ -142,6 +154,15 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     });
     w.set_banner(layout::banner_text(s).unwrap_or("").into());
 
+    let int = |v: Option<u8>| v.filter(|_| live).map_or(-1, i32::from);
+    w.set_live(live);
+    w.set_mix_value(int(s.game_chat));
+    w.set_side_value(int(s.sidetone));
+    let noise = s.noise.filter(|_| live);
+    let mode = layout::active_noise_segment(noise);
+    w.set_noise_mode(mode.map_or(-1, |m| m as i32));
+    // The level only means something alongside a recognised mode.
+    w.set_anc_level(int(noise.filter(|_| mode.is_some()).map(|n| n.anc_level)));
     w.set_mix_text(
         layout::format_value(SliderParam::GameChat, s.game_chat.filter(|_| live)).into(),
     );

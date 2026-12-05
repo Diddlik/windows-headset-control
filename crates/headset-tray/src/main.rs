@@ -353,11 +353,22 @@ fn run_render_panel() {
     off.mic_mute_hardware = None;
     // The main window, offscreen. Same naming rule as the panel cases for the
     // palette: `light-` and `high-contrast` prefixes pick it.
+    let mut ambient = base.clone();
+    ambient.noise = Some(NoiseControl {
+        mode: NoiseMode::Ambient,
+        anc_level: 2,
+    });
+    ambient.sidetone = Some(9);
+    ambient.game_chat = Some(6);
     let window_cases = [
-        ("window-overview", base.clone()),
-        ("window-disconnected", off.clone()),
-        ("light-window-overview", base.clone()),
-        ("high-contrast-window", base.clone()),
+        ("window-overview", base.clone(), 0),
+        ("window-disconnected", off.clone(), 0),
+        ("light-window-overview", base.clone(), 0),
+        ("high-contrast-window", base.clone(), 0),
+        ("window-sound", base.clone(), 1),
+        ("window-sound-ambient", ambient, 1),
+        ("window-sound-disconnected", off.clone(), 1),
+        ("light-window-sound", base.clone(), 1),
     ];
     cases.push(("disconnected", off, View::Main));
 
@@ -429,13 +440,13 @@ fn run_render_panel() {
             Err(e) => lines.push(format!("{name}: render failed: {e}")),
         }
     }
-    for (name, state) in window_cases {
+    for (name, state, page) in window_cases {
         if !wanted(name) {
             continue;
         }
         palette_for(name);
         let path = format!("{dir}\\{name}.png");
-        let saved = headset_tray::win32::window::render_offscreen(&state, 0)
+        let saved = headset_tray::win32::window::render_offscreen(&state, page)
             .map_err(|e| e.to_string())
             .and_then(|img| renderer.save_png(&img, &path).map_err(|e| e.to_string()));
         lines.push(match saved {

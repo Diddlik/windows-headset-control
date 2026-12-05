@@ -96,6 +96,221 @@ component NavItem inherits Pressable {
     }
 }
 
+// A row of choices, the active one filled with the accent. `active` is -1
+// while the headset has not said which one holds.
+component Segmented inherits Rectangle {
+    in property <[string]> items;
+    in property <int> active: -1;
+    in property <bool> enabled: true;
+    callback picked(int);
+
+    height: 40px;
+    border-radius: 10px;
+    background: Theme.seg;
+    border-width: Theme.seg == Theme.bg ? 1px : 0px;
+    border-color: Theme.line;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for it[i] in root.items: Pressable {
+            label: it;
+            enabled: root.enabled;
+            border-radius: 8px;
+            background: root.active == i ? Theme.accent : self.hovered ? Theme.card : transparent;
+            accessible-checkable: true;
+            accessible-checked: root.active == i;
+            clicked => {
+                root.picked(i);
+            }
+            Text {
+                text: it;
+                font-size: 13px;
+                font-weight: root.active == i ? 600 : 400;
+                color: root.active == i ? Theme.on-accent : Theme.text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// A horizontal slider over 0..maximum. It sends once, on release, and keeps
+// showing the released value until the headset's own value arrives. Arrow
+// keys, Home and End step it from the keyboard and send each step.
+component ValueSlider inherits Rectangle {
+    in property <int> value: -1;
+    in property <int> maximum: 1;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback committed(int);
+
+    property <int> drag-value;
+    // Sent but not yet confirmed. Cleared when the headset's value arrives,
+    // which is also what corrects it if the headset refused.
+    property <int> pending: -1;
+    property <int> shown: ta.pressed ? drag-value : pending >= 0 ? pending : value;
+    property <length> knob: 16px;
+    property <length> span: self.width - knob;
+
+    changed value => {
+        pending = -1;
+    }
+
+    function value-at(x: length) -> int {
+        return clamp(round((x - knob / 2) / span * maximum), 0, maximum);
+    }
+    function commit(v: int) {
+        pending = v;
+        root.committed(v);
+    }
+
+    height: 24px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: shown < 0 ? "not read" : "\{shown}";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: maximum;
+    accessible-value-step: 1;
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (root.shown < 0) {
+                return reject;
+            }
+            if (e.text == Key.LeftArrow || e.text == Key.DownArrow) {
+                root.commit(max(0, root.shown - 1));
+                return accept;
+            }
+            if (e.text == Key.RightArrow || e.text == Key.UpArrow) {
+                root.commit(min(root.maximum, root.shown + 1));
+                return accept;
+            }
+            if (e.text == Key.Home) {
+                root.commit(0);
+                return accept;
+            }
+            if (e.text == Key.End) {
+                root.commit(root.maximum);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Rectangle {
+        y: (parent.height - 4px) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.line;
+    }
+
+    if root.shown >= 0: Rectangle {
+        x: 0;
+        y: (parent.height - 4px) / 2;
+        width: root.knob / 2 + root.span * root.shown / root.maximum;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+
+    if root.shown >= 0: Rectangle {
+        x: root.span * root.shown / root.maximum;
+        y: (parent.height - root.knob) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: Theme.accent;
+        border-width: 2px;
+        border-color: Theme.card;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled && root.value >= 0;
+        pointer-event(e) => {
+            if (e.button != PointerEventButton.left) {
+                return;
+            }
+            if (e.kind == PointerEventKind.down) {
+                fs.focus();
+                root.drag-value = root.value-at(self.mouse-x);
+            } else if (e.kind == PointerEventKind.up) {
+                root.commit(root.drag-value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = root.value-at(self.mouse-x);
+            }
+        }
+    }
+
+    Rectangle {
+        x: -4px;
+        y: -2px;
+        width: parent.width + 8px;
+        height: parent.height + 4px;
+        border-radius: 6px;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+}
+
+// Title, explanation and value above a slider, end labels below.
+component SliderRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> hint;
+    in property <string> value-text;
+    in property <int> value;
+    in property <int> maximum;
+    in property <bool> enabled;
+    in property <[string]> ends;
+    callback committed(int);
+
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.title;
+            font-size: 14px;
+            color: Theme.text;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: "· " + root.hint;
+            font-size: 14px;
+            color: Theme.muted;
+        }
+        Text {
+            text: root.value-text;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.text;
+        }
+    }
+    ValueSlider {
+        label: root.title;
+        value: root.value;
+        maximum: root.maximum;
+        enabled: root.enabled;
+        committed(v) => {
+            root.committed(v);
+        }
+    }
+    Rectangle {
+        height: 14px;
+        for e[i] in root.ends: Text {
+            width: parent.width;
+            text: e;
+            font-size: 11px;
+            color: Theme.muted;
+            horizontal-alignment: i == 0 ? left : i == root.ends.length - 1 ? right : center;
+        }
+    }
+}
+
 struct SummaryRow {
     label: string,
     value: string,
@@ -131,9 +346,20 @@ export component MainWindow inherits Window {
     in property <string> noise-text;
     in property <string> eq-text;
     in-out property <int> page: 0;
+    in property <bool> live;
+    // -1 while not read.
+    in property <int> mix-value: -1;
+    in property <int> side-value: -1;
+    // 0 off, 1 ANC, 2 ambient; -1 while not read or not recognised.
+    in property <int> noise-mode: -1;
+    in property <int> anc-level: -1;
 
     callback refresh();
     callback toggle-mic();
+    callback set-mix(int);
+    callback set-side(int);
+    callback set-noise(int);
+    callback set-anc(int);
 
     property <[string]> pages: ["Overview", "Sound", "Equalizer", "Output routing", "Headset", "App"];
 
@@ -432,7 +658,125 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.page != 0: Card {
+            if root.page == 1: Rectangle {
+                // Disabled and unknown content is drawn at 0.45, as in the panel.
+                opacity: root.live ? 1 : 0.45;
+
+                VerticalLayout {
+                    spacing: 16px;
+
+                    Card {
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 18px;
+                            SliderRow {
+                                title: "Game / Chat mix";
+                                hint: "balance between the two audio channels";
+                                value-text: root.mix-text;
+                                value: root.mix-value;
+                                maximum: 20;
+                                enabled: root.live;
+                                // Low is game, high is chat: verified by listening.
+                                ends: ["GAME", "BALANCED", "CHAT"];
+                                committed(v) => {
+                                    root.set-mix(v);
+                                }
+                            }
+                            SliderRow {
+                                title: "Sidetone";
+                                hint: "how much of your own voice you hear";
+                                value-text: root.side-text;
+                                value: root.side-value;
+                                maximum: 15;
+                                enabled: root.live;
+                                ends: ["OFF", "MAX"];
+                                committed(v) => {
+                                    root.set-side(v);
+                                }
+                            }
+                        }
+                    }
+
+                    Card {
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 12px;
+                            HorizontalLayout {
+                                Text {
+                                    text: "Noise control";
+                                    font-size: 14px;
+                                    color: Theme.text;
+                                }
+                                Text {
+                                    horizontal-alignment: right;
+                                    text: root.noise-text;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                }
+                            }
+                            Segmented {
+                                items: ["Off", "ANC", "Ambient"];
+                                active: root.noise-mode;
+                                enabled: root.live;
+                                picked(i) => {
+                                    root.set-noise(i);
+                                }
+                            }
+                            // Shown, dimmed, outside ANC: the headset keeps the
+                            // level and returns to it. The ends are the vendor's
+                            // numbers; which is stronger was never established.
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text {
+                                    width: 80px;
+                                    text: "ANC level";
+                                    font-size: 13px;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                    opacity: root.noise-mode == 1 ? 1 : 0.5;
+                                }
+                                HorizontalLayout {
+                                    width: 240px;
+                                    spacing: 4px;
+                                    opacity: root.noise-mode == 1 ? 1 : 0.5;
+                                    for l in [1, 2, 3, 4]: Pressable {
+                                        label: "ANC level \{l}";
+                                        enabled: root.live && root.noise-mode == 1;
+                                        height: 32px;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: Theme.line;
+                                        background: root.anc-level == l ? Theme.accent : transparent;
+                                        accessible-checkable: true;
+                                        accessible-checked: root.anc-level == l;
+                                        clicked => {
+                                            root.set-anc(l);
+                                        }
+                                        Text {
+                                            text: "\{l}";
+                                            font-size: 13px;
+                                            font-weight: root.anc-level == l ? 600 : 400;
+                                            color: root.anc-level == l ? Theme.on-accent : Theme.text;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                Text {
+                                    text: root.noise-mode >= 0 && root.noise-mode != 1 ? "Kept by the headset for when ANC is on again." : "";
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page > 1: Card {
                 height: 120px;
                 Text {
                     text: "This page is not built yet in the prototype.";

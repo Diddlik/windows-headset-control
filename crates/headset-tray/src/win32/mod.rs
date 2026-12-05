@@ -93,6 +93,10 @@ const ID_SYNAPSE_WARNING: usize = 5;
 const ID_OPEN_WINDOW: usize = 6;
 const ID_SIDETONE_BASE: usize = 100;
 const ID_GAMECHAT_BASE: usize = 200;
+/// Noise mode by segment index: off, ANC, ambient.
+const ID_NOISE_BASE: usize = 300;
+/// ANC level, plus the level (1 to 4).
+const ID_ANC_BASE: usize = 310;
 
 const SIDETONE_MAX: u8 = 15;
 const GAMECHAT_MAX: u8 = 20;
@@ -987,16 +991,32 @@ fn write_fixed(buf: &mut [u16], text: &str) {
     buf[..wide.len()].copy_from_slice(&wide);
 }
 
+/// The state to draw: the device's, with every change that was sent but not
+/// yet read back laid over it. Shared by the panel and the window, so both
+/// show a new value at once and the read-back confirms or corrects it.
+fn shown_state(ctx: &Ctx) -> HeadsetState {
+    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
+    let state = state
+        .with_pending_noise(ctx.pending_noise)
+        .with_pending_eq(ctx.eq_drag.map(|(_, t)| t).or(ctx.pending_eq));
+    crate::ui::layout::with_sliders(state, ctx.drag, ctx.pending_slider)
+}
+
+/// Repaints whichever views are open. `redraw_panel` alone would also *show*
+/// the panel, which a change made from the window must not do.
+fn refresh_views(ctx: &mut Ctx) {
+    if ctx.panel_visible {
+        redraw_panel(ctx);
+    }
+    update_window(ctx);
+}
+
 /// Renders the current state and pushes it into the layered window.
 fn redraw_panel(ctx: &mut Ctx) {
     let Some(renderer) = ctx.renderer.as_ref() else {
         return;
     };
-    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
-    let state = state
-        .with_pending_noise(ctx.pending_noise)
-        .with_pending_eq(ctx.eq_drag.map(|(_, t)| t).or(ctx.pending_eq));
-    let state = crate::ui::layout::with_sliders(state, ctx.drag, ctx.pending_slider);
+    let state = shown_state(ctx);
     let panel = ui::build(&state, ctx.view);
     ctx.scale = unsafe { dpi::window_scale(ctx.panel_hwnd) };
     let img = match renderer.render(&panel, ctx.scale) {
@@ -1286,7 +1306,7 @@ fn send_noise(ctx: &mut Ctx, f: impl FnOnce(NoiseControl) -> NoiseControl) {
     // Show it immediately. The worker's read-back replaces it with whatever
     // the device actually holds, including when the device refuses.
     ctx.pending_noise = Some(want);
-    redraw_panel(ctx);
+    refresh_views(ctx);
 }
 
 fn on_panel_drag(ctx: &mut Ctx, x: f32, y: f32) {
@@ -1338,7 +1358,7 @@ fn on_panel_release(ctx: &mut Ctx) {
     redraw_panel(ctx);
 }
 
-fn on_command(id: usize, ctx: &Ctx) {
+fn on_command(id: usize, ctx: &mut Ctx) {
     match id {
         ID_EXIT => unsafe {
             // WM_CLOSE, not a synthetic WM_DESTROY: posting WM_DESTROY runs the
@@ -1389,29 +1409,45 @@ fn on_command(id: usize, ctx: &Ctx) {
             }
         }
         i if (ID_SIDETONE_BASE..=ID_SIDETONE_BASE + SIDETONE_MAX as usize).contains(&i) => {
-            let _ = ctx
-                .commands
-                .send(Command::SetSidetone((i - ID_SIDETONE_BASE) as u8));
+            send_slider(ctx, SliderParam::Sidetone, (i - ID_SIDETONE_BASE) as u8);
         }
         i if (ID_GAMECHAT_BASE..=ID_GAMECHAT_BASE + GAMECHAT_MAX as usize).contains(&i) => {
-            let _ = ctx
-                .commands
-                .send(Command::SetGameChat((i - ID_GAMECHAT_BASE) as u8));
+            send_slider(ctx, SliderParam::GameChat, (i - ID_GAMECHAT_BASE) as u8);
+        }
+        i if (ID_NOISE_BASE..ID_NOISE_BASE + 3).contains(&i) => {
+            let mode = [NoiseMode::Off, NoiseMode::Anc, NoiseMode::Ambient][i - ID_NOISE_BASE];
+            set_noise_mode(ctx, mode);
+        }
+        i if (ID_ANC_BASE + 1..=ID_ANC_BASE + 4).contains(&i) => {
+            let level = (i - ID_ANC_BASE) as u8;
+            send_noise(ctx, |n| NoiseControl {
+                anc_level: level,
+                ..n
+            });
         }
         _ => {}
     }
 }
 
+/// Sends a slider value and shows it until the read-back replaces it.
+fn send_slider(ctx: &mut Ctx, param: SliderParam, v: u8) {
+    let cmd = match param {
+        SliderParam::Sidetone => Command::SetSidetone(v),
+        SliderParam::GameChat => Command::SetGameChat(v),
+    };
+    let _ = ctx.commands.send(cmd);
+    ctx.pending_slider = Some((param, v));
+    refresh_views(ctx);
+}
+
 /// Opens the main window with fresh values, as opening the panel does.
 fn open_window(ctx: &Ctx) {
     let _ = ctx.commands.send(Command::Refresh);
-    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
-    window::open(ctx.nid.hWnd.0 as isize, &state, ID_REFRESH, ID_MUTE);
+    window::open(ctx.nid.hWnd.0 as isize, &shown_state(ctx));
 }
 
 fn update_window(ctx: &Ctx) {
-    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
-    window::update(&state);
+    window::update(&shown_state(ctx));
 }
 
 fn wide(s: &str) -> Vec<u16> {

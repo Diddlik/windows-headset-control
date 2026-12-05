@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0-beta.2"
+version = "0.3.0-beta.3"
 edition = "2021"
 # Matches the toolchain pinned in rust-toolchain.toml, which is what CI builds
 # and tests with. Not an independently verified floor: no job builds against an
@@ -72,6 +72,9 @@ windows = { version = "0.58", features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
+    # The update check and the installer checksum.
+    "Win32_Networking_WinHttp",
+    "Win32_Security_Cryptography",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",
     # Listing playback devices and naming them, for the switch that moves the

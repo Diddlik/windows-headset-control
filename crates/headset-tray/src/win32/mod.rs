@@ -36,12 +36,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD,
-    NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
+    Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP,
+    NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW,
+    NOTIFYICON_VERSION_4,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, GetCursorPos, KillTimer, LoadCursorW, PostMessageW,
+    DestroyMenu, DestroyWindow, EnumWindows, GetCursorPos, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
     PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
     TrackPopupMenu, HICON, ICONINFO, IDC_ARROW, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
     TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
@@ -55,6 +57,7 @@ pub(crate) mod audio;
 pub(crate) mod dpi;
 pub(crate) mod panel;
 pub(crate) mod place;
+pub(crate) mod update;
 pub mod window;
 
 use crate::state::HeadsetState;
@@ -94,6 +97,15 @@ const ID_SYNAPSE_WARNING: usize = 5;
 const ID_GAME_PROFILES: usize = 6;
 const ID_EDIT_PROFILES: usize = 7;
 const ID_OPEN_WINDOW: usize = 8;
+const ID_AUTO_UPDATE: usize = 9;
+const ID_CHECK_UPDATE: usize = 10;
+const ID_INSTALL_UPDATE: usize = 11;
+/// Posted by the update thread when its status changed.
+const ID_UPDATE_DONE: usize = 12;
+/// Posted by the update thread once the installer runs: time to exit.
+const ID_UPDATE_QUIT: usize = 13;
+/// Posted by the window after it changed the game profile file.
+const ID_PROFILES_EDITED: usize = 14;
 const ID_SIDETONE_BASE: usize = 100;
 const ID_GAMECHAT_BASE: usize = 200;
 /// Noise mode by segment index: off, ANC, ambient.
@@ -144,6 +156,13 @@ const ID_OUTPUT_TIMER: usize = 1;
 
 /// Timer that looks at the running programs for game profiles.
 const ID_PROFILE_TIMER: usize = 2;
+
+/// Timer that asks, once an hour, whether the daily update check is due.
+const ID_UPDATE_TIMER: usize = 3;
+const UPDATE_POLL_MS: u32 = 60 * 60 * 1000;
+
+/// The release last announced in a notification, so it is announced once.
+static ANNOUNCED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// How often. A game takes longer than this to get past its splash screen, and
 /// a snapshot of the process list is cheap.
@@ -390,7 +409,11 @@ pub fn run_ui_with<F: FnOnce(isize)>(
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
             uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            // NIF_SHOWTIP as well as NIF_TIP: under NOTIFYICON_VERSION_4, which
+            // `add_icon` opts into, the shell shows the standard tooltip only
+            // when asked to. Without it `szTip` is stored and never displayed.
+            // (Ported from m0n0rail's fork, 3798a0d.)
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP | NIF_SHOWTIP,
             uCallbackMessage: WM_TRAY,
             hIcon: icon,
             ..Default::default()
@@ -442,6 +465,10 @@ pub fn run_ui_with<F: FnOnce(isize)>(
             })
         });
         let _ = SetTimer(hwnd, ID_PROFILE_TIMER, PROFILE_POLL_MS, None);
+        let _ = SetTimer(hwnd, ID_UPDATE_TIMER, UPDATE_POLL_MS, None);
+        if update::due() {
+            update::check(hwnd.0 as isize, ID_UPDATE_DONE);
+        }
         if crate::settings::hotkeys() {
             with_ctx(|ctx| set_hotkeys(ctx, true));
         }
@@ -661,6 +688,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == ID_OUTPUT_TIMER && panel::tag(hwnd) != panel::TAG_PANEL => {
             let _ = KillTimer(hwnd, ID_OUTPUT_TIMER);
             with_ctx(reconcile_output);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == ID_UPDATE_TIMER && panel::tag(hwnd) != panel::TAG_PANEL => {
+            if update::due() {
+                update::check(hwnd.0 as isize, ID_UPDATE_DONE);
+            }
             LRESULT(0)
         }
         WM_TIMER if wp.0 == ID_PROFILE_TIMER && panel::tag(hwnd) != panel::TAG_PANEL => {
@@ -1311,6 +1344,33 @@ fn on_command(id: usize, ctx: &mut Ctx) {
             let _ = ctx.commands.send(Command::Refresh);
         }
         ID_OPEN_WINDOW => open_window(ctx),
+        ID_AUTO_UPDATE => apply_target(ctx, HitTarget::ToggleAutoUpdate),
+        ID_CHECK_UPDATE => update::check(ctx.nid.hWnd.0 as isize, ID_UPDATE_DONE),
+        ID_INSTALL_UPDATE => {
+            update::install(ctx.nid.hWnd.0 as isize, ID_UPDATE_DONE, ID_UPDATE_QUIT)
+        }
+        ID_UPDATE_DONE => {
+            if let Some(tag) = crate::update::status().available().map(str::to_string) {
+                let mut seen = ANNOUNCED.lock().unwrap_or_else(|e| e.into_inner());
+                if seen.as_deref() != Some(tag.as_str()) {
+                    *seen = Some(tag.clone());
+                    drop(seen);
+                    notify_balloon(
+                        ctx,
+                        "Update available",
+                        &format!("Headset Tray {tag} is out. Install it from the settings."),
+                    );
+                }
+            }
+            refresh_views(ctx);
+        }
+        ID_UPDATE_QUIT => unsafe {
+            let _ = PostMessageW(ctx.nid.hWnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        ID_PROFILES_EDITED => {
+            tick_profiles(ctx);
+            update_window(ctx);
+        }
         ID_GAME_PROFILES => apply_target(ctx, HitTarget::ToggleGameProfiles),
         ID_EDIT_PROFILES => edit_profiles(ctx),
         ID_STARTUP => {
@@ -1463,17 +1523,79 @@ fn update_window(ctx: &Ctx) {
 /// The game profiles as the window shows them. The file is read directly while
 /// the feature is off, because the watcher only loads it while on.
 fn profiles_view(ctx: &Ctx) -> window::ProfilesView {
-    let file = ctx.profiles.file().cloned().or_else(|| {
-        let path = crate::profiles::default_path()?;
-        let text = std::fs::read_to_string(path).ok()?;
-        crate::profiles::ProfileFile::parse(&text).ok()
-    });
+    // The file on disk first: the watcher loads it only while the feature is
+    // on, and only on its timer.
+    let file = crate::profiles::default_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| crate::profiles::ProfileFile::parse(&text).ok())
+        .or_else(|| ctx.profiles.file().cloned());
     window::ProfilesView {
         on: crate::settings::game_profiles(),
         applied: ctx.profiles.applied().map(|p| p.name.clone()),
         file: file.or_else(|| Some(crate::profiles::ProfileFile::seed())),
         error: ctx.profiles.error.clone(),
+        programs: windowed_programs(),
     }
+}
+
+/// The executables that have a visible, titled top-level window: what a user
+/// would recognise as a running program. Sorted, without this app.
+fn windowed_programs() -> Vec<String> {
+    unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let pids = &mut *(lp.0 as *mut std::collections::HashSet<u32>);
+        if IsWindowVisible(hwnd).as_bool() && GetWindowTextLengthW(hwnd) > 0 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            pids.insert(pid);
+        }
+        BOOL(1)
+    }
+    let mut pids = std::collections::HashSet::<u32>::new();
+    unsafe {
+        let _ = EnumWindows(Some(each), LPARAM(&mut pids as *mut _ as isize));
+    }
+    // Shell parts that own windows but are not programs anyone plays.
+    const SKIP: &[&str] = &[
+        "explorer.exe",
+        "applicationframehost.exe",
+        "textinputhost.exe",
+        "systemsettings.exe",
+        "shellexperiencehost.exe",
+        "searchhost.exe",
+        "startmenuexperiencehost.exe",
+        "headset-tray.exe",
+    ];
+    let mut names = std::collections::BTreeMap::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return Vec::new();
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                if pids.contains(&entry.th32ProcessID) {
+                    let len = entry
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                    let key = name.to_ascii_lowercase();
+                    if !SKIP.contains(&key.as_str()) {
+                        names.insert(key, name);
+                    }
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    names.into_values().collect()
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -1833,7 +1955,26 @@ fn apply_target(ctx: &mut Ctx, target: HitTarget) {
                 refresh_views(ctx);
             }
         }
-        HitTarget::EditProfiles => edit_profiles(ctx),
+        // The window's Game profiles page: the file stays one click further.
+        HitTarget::EditProfiles => {
+            let _ = ctx.commands.send(Command::Refresh);
+            window::set_profiles(profiles_view(ctx));
+            window::open_page(ctx.nid.hWnd.0 as isize, &shown_state(ctx), 6);
+        }
+        HitTarget::ToggleAutoUpdate => {
+            let now = crate::settings::auto_update();
+            if crate::settings::set_auto_update(!now) {
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::UpdateAction => {
+            let hwnd = ctx.nid.hWnd.0 as isize;
+            if crate::update::status().available().is_some() {
+                update::install(hwnd, ID_UPDATE_DONE, ID_UPDATE_QUIT);
+            } else {
+                update::check(hwnd, ID_UPDATE_DONE);
+            }
+        }
         HitTarget::ToggleHotkeys => {
             let now = crate::settings::hotkeys();
             if crate::settings::set_hotkeys(!now) {

@@ -13,6 +13,19 @@ use headset_protocol::{EqTable, NoiseControl, NoiseMode};
 /// Wheel functions of the V3 Pro's PC dongle, for the panel's labels.
 pub use headset_driver::WHEEL_FUNCTIONS;
 
+/// What a wheel function does, in the vendor software's terms: "Standard" is
+/// the game/chat balance, "Audio functions" are the mic monitoring and
+/// Bluetooth volume settings, "Deactivated" is off.
+pub fn wheel_meaning(value: Option<u8>) -> &'static str {
+    match value {
+        Some(0x00) => "Standard: the wheel sets the game/chat balance.",
+        Some(0x01) => "Audio function: the wheel sets mic monitoring (sidetone).",
+        Some(0x03) => "Audio function: the wheel sets the Bluetooth volume.",
+        Some(0x02) => "Deactivated: the wheel does nothing.",
+        _ => "What the wheel on the ear cup adjusts.",
+    }
+}
+
 /// At or below this the tray warns once.
 pub const LOW_BATTERY: u8 = 15;
 /// The warning re-arms only once the battery climbs back to this, so a reading

@@ -14,6 +14,7 @@ pub mod output;
 pub mod profiles;
 pub mod state;
 pub mod ui;
+pub mod update;
 pub mod worker;
 
 #[cfg(windows)]
@@ -65,6 +66,11 @@ pub fn settings_hotkeys() -> bool {
 #[cfg(windows)]
 pub fn settings_game_profiles() -> bool {
     settings::game_profiles()
+}
+
+#[cfg(windows)]
+pub fn settings_auto_update() -> bool {
+    settings::auto_update()
 }
 
 #[cfg(windows)]
@@ -140,6 +146,11 @@ pub fn settings_hotkeys() -> bool {
 
 #[cfg(not(windows))]
 pub fn settings_game_profiles() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn settings_auto_update() -> bool {
     false
 }
 

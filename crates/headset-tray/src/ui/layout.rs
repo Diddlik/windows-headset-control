@@ -154,6 +154,9 @@ pub enum HitTarget {
     ToggleGameProfiles,
     /// Opens the game profiles file.
     EditProfiles,
+    ToggleAutoUpdate,
+    /// "Check now", or "Install" once a newer release was found.
+    UpdateAction,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1521,9 +1524,9 @@ pub fn appearance_subtitle(a: Appearance) -> String {
 }
 
 /// One toggle row in a settings group.
-struct Row {
+struct Row<'a> {
     title: &'static str,
-    desc: &'static str,
+    desc: &'a str,
     target: HitTarget,
     on: bool,
     /// Replaces the description, in the danger colour, when the feature this
@@ -1602,7 +1605,7 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
             );
             b.text(
                 Rect::new(ix, card.y + 31.0, iw, 16.0),
-                "What the wheel on the ear cup adjusts.",
+                crate::state::wheel_meaning(Some(current)),
                 FS_SMALL,
                 W_REGULAR,
                 c.muted,
@@ -1725,18 +1728,56 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
 
     // ---- app ---------------------------------------------------------------
     group_caption(b, y, "APP", None);
+    let update = crate::update::status();
+    let update_text = update.text();
     row_group(
         b,
         y,
-        &[Row {
-            title: "Start with Windows",
-            desc: "Launch the tray app when you sign in.",
-            target: HitTarget::ToggleStartup,
-            on: crate::settings_run_on_startup(),
-            problem: None,
-            devices: Vec::new(),
-        }],
+        &[
+            Row {
+                title: "Start with Windows",
+                desc: "Launch the tray app when you sign in.",
+                target: HitTarget::ToggleStartup,
+                on: crate::settings_run_on_startup(),
+                problem: None,
+                devices: Vec::new(),
+            },
+            Row {
+                title: "Check for updates",
+                desc: &update_text,
+                target: HitTarget::ToggleAutoUpdate,
+                on: crate::settings_auto_update(),
+                problem: None,
+                devices: Vec::new(),
+            },
+        ],
     );
+    let btn = Rect::new(PAD, *y - GAP + 4.0, CONTENT_W, 32.0);
+    let install = update.available().is_some();
+    b.rrect(
+        btn,
+        SEG_BTN_RADIUS,
+        install.then_some(c.accent),
+        Some(if install { c.accent } else { c.line }),
+    );
+    b.text(
+        Rect::new(btn.x + 12.0, btn.y, btn.w - 24.0, btn.h),
+        if install {
+            "Install update"
+        } else if update.busy() {
+            "Checking..."
+        } else {
+            "Check now"
+        },
+        FS_SMALL,
+        W_REGULAR,
+        if install { c.on_accent } else { c.text },
+        Align::Left,
+    );
+    if !update.busy() {
+        b.hits.push((btn, HitTarget::UpdateAction));
+    }
+    *y = btn.bottom() + GAP;
 
     // ---- appearance --------------------------------------------------------
     group_caption(b, y, "APPEARANCE", None);

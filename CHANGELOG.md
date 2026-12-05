@@ -6,6 +6,34 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-beta.3] - 2026-12-05
+
+### Added
+
+- **Updates.** Once a day the app looks for a newer release, and **Check now** looks at once
+  (panel settings and the window's App page, with a **Check for updates** switch). It reads
+  the public release feed, not the GitHub API, so there is no rate limit to run into.
+  **Install update** downloads the installer, checks it against the release's SHA-256
+  checksum, runs it silently and starts the app again. Releases now carry that checksum.
+- **Game profiles are set up in the window.** Pick a running game under **Add a game**,
+  choose each game's EQ curve from a list, remove one with **x**, and choose what plays
+  while no game runs. The panel's **Edit game profiles...** opens that page; the file is
+  still there for hand edits.
+- **The wheel says what each setting does**: Standard (game/chat balance), mic
+  monitoring, Bluetooth volume, or deactivated.
+
+### Changed
+
+- The vendor EQ curves moved to the Equalizer page, next to the presets.
+
+### Fixed
+
+- **The Windows microphone mute is read at startup.** It was read before COM was set up on
+  that thread, so the read always failed and the mute pill showed `--` until a headset
+  event. Ported from m0n0rail's fork.
+- **The tray tooltip is shown.** Under `NOTIFYICON_VERSION_4` the shell shows it only with
+  `NIF_SHOWTIP`, which was never set. Ported from m0n0rail's fork.
+
 ## [0.3.0-beta.2] - 2026-12-05
 
 ### Added

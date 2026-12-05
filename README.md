@@ -54,6 +54,13 @@ protected your PC". Choose **More info**, then **Run anyway**.
 
 To remove it: Settings → Installed apps → Headset Tray → Uninstall.
 
+**Updates.** The app looks for a newer release once a day (**Check for updates** in the
+settings and on the App page; **Check now** looks at once). It reads the repository's
+public release feed, not the GitHub API, so it never runs into the API's rate limit. Nothing
+is installed until you choose **Install update**; the installer is checked against the
+release's SHA-256 checksum first, then runs, and the app starts again. A stable version is
+offered stable releases only; a beta is offered betas too.
+
 ## Using it
 
 Click the tray icon to open the panel.
@@ -139,10 +146,17 @@ on, pick a **Game channel** and a **Chat channel**, and whenever the headset pow
 ordinary sound goes to the first and your calls to the second. Leave it off and the tray
 won't touch which device your calls use.
 
-**Game profiles** switch the equalizer when a game starts, and back when it ends. Turn
-them on with **Game profiles** in the right-click menu; **Edit game profiles...** opens
-the list in Notepad. It starts with seven games already bound to their executables and
-the vendor's curve for each:
+**Game profiles** switch the equalizer when a game starts, and back when it ends. Set
+them up on the main window's **Game profiles** page:
+
+1. Turn **Game profiles** on.
+2. Start the game, then pick it under **Add a game**. It gets its own row.
+3. Pick the row's EQ curve. **x** removes a row.
+4. **No game running** picks the curve for the rest of the time, or leaves the EQ alone.
+
+The list starts with seven games already bound to their executables and the vendor's
+curve for each. It lives in a file you can also edit by hand, for your own curves or
+several programs in one profile (**Edit the file instead** on the page):
 
 ```json
 {
@@ -182,8 +196,9 @@ dongle, or do not disturb, auto power off and mic EQ on the V2 Pro.
 
 <img src="docs/images/window-v2-headset.png" alt="Main window, Headset page on the V2 Pro" width="440">
 
-The **Game profiles** page lists every profile with its games, shows the one in use,
-switches the feature on or off, and applies any vendor EQ curve at once.
+The **Game profiles** page lists every game with its EQ curve and shows the one in use.
+Add a running game, change its curve, or remove it, right there. The Equalizer page's
+**Vendor curves** list applies any of the vendor's curves at once.
 
 <img src="docs/images/window-profiles.png" alt="Main window, Game profiles page" width="440"> <img src="docs/images/window-headset.png" alt="Main window, Headset page with the supported headsets" width="440">
 

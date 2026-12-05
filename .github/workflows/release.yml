@@ -55,6 +55,10 @@ jobs:
           $tag = $env:TAG
           $asset = (Get-ChildItem dist\*-setup.exe | Select-Object -First 1).FullName
           if (-not $asset) { throw "no setup executable was produced" }
+          # The app's updater refuses an installer without a matching checksum.
+          $sum = "$asset.sha256"
+          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path $sum -Value "$hash  $(Split-Path $asset -Leaf)" -Encoding ascii -NoNewline
 
           # The release notes: the fixed install hint, then this version's
           # CHANGELOG section.
@@ -74,10 +78,10 @@ jobs:
           gh release view $tag *> $null
           if ($LASTEXITCODE -eq 0) {
             # Already published (by hand, or an earlier run): replace the asset only.
-            gh release upload $tag $asset --clobber
+            gh release upload $tag $asset $sum --clobber
           } elseif ($tag -match '-') {
             # Anything with a hyphen is a semver pre-release: -alpha, -beta, -rc.
-            gh release create $tag $asset --title $tag --notes-file notes.md --prerelease
+            gh release create $tag $asset $sum --title $tag --notes-file notes.md --prerelease
           } else {
-            gh release create $tag $asset --title $tag --notes-file notes.md
+            gh release create $tag $asset $sum --title $tag --notes-file notes.md
           }

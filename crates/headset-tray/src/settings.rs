@@ -43,6 +43,8 @@ const OUTPUT_ISSUE_VALUE: &str = "LastOutputIssue";
 const LOW_BATTERY_VALUE: &str = "WarnLowBattery";
 const HOTKEYS_VALUE: &str = "GlobalHotkeys";
 const GAME_PROFILES_VALUE: &str = "GameProfiles";
+const AUTO_UPDATE_VALUE: &str = "CheckForUpdates";
+const LAST_UPDATE_CHECK_VALUE: &str = "LastUpdateCheck";
 
 /// Where Windows keeps the user's light-or-dark preference for applications.
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -277,6 +279,29 @@ pub fn game_profiles() -> bool {
 
 pub fn set_game_profiles(enabled: bool) -> bool {
     set_dword(APP_KEY, GAME_PROFILES_VALUE, u32::from(enabled))
+}
+
+/// Whether to look for a newer release once a day. Defaults to **on**: it
+/// reads one public page and installs nothing without being asked.
+pub fn auto_update() -> bool {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, AUTO_UPDATE_VALUE) != Some(0)
+}
+
+pub fn set_auto_update(enabled: bool) -> bool {
+    set_dword(APP_KEY, AUTO_UPDATE_VALUE, u32::from(enabled))
+}
+
+/// When the last update check started, in seconds since 1970; 0 for never.
+pub fn last_update_check() -> u64 {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, LAST_UPDATE_CHECK_VALUE).map_or(0, u64::from)
+}
+
+pub fn set_last_update_check(secs: u64) -> bool {
+    set_dword(
+        APP_KEY,
+        LAST_UPDATE_CHECK_VALUE,
+        secs.min(u64::from(u32::MAX)) as u32,
+    )
 }
 
 /// Whether to move Windows' sound elsewhere while the headset is powered down.

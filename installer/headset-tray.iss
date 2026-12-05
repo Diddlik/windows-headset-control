@@ -51,3 +51,5 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Launch {#AppName}"; Flags: postinstall nowait skipifsilent
+; An update the app started itself runs silent: start the app again after it.
+Filename: "{app}\{#AppExe}"; Flags: nowait; Check: WizardSilent

@@ -38,6 +38,16 @@ pub fn output_id(i: usize) -> Option<String> {
     OUTPUT_IDS.with(|ids| ids.borrow().get(i).cloned())
 }
 
+/// Shows the window on one of its pages.
+pub fn open_page(owner: isize, state: &HeadsetState, page: i32) {
+    open(owner, state);
+    WINDOW.with(|cell| {
+        if let Some(w) = cell.borrow().as_ref() {
+            w.set_page(page);
+        }
+    });
+}
+
 /// Shows the window, creating it on first use.
 pub fn open(owner: isize, state: &HeadsetState) {
     WINDOW.with(|cell| {
@@ -71,10 +81,26 @@ pub struct ProfilesView {
     pub applied: Option<String>,
     pub file: Option<crate::profiles::ProfileFile>,
     pub error: Option<String>,
+    /// Executables with a window open, offered as games to add.
+    pub programs: Vec<String>,
 }
 
 thread_local! {
     static PROFILES_VIEW: RefCell<ProfilesView> = RefCell::new(ProfilesView::default());
+    /// Why the last change from the page was not saved.
+    static EDIT_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Changes the profile file from the page, then has the tray reload it.
+fn change_profiles(owner: isize, change: impl FnOnce(&mut crate::profiles::ProfileFile)) {
+    let result = crate::profiles::default_path()
+        .ok_or_else(|| "no APPDATA folder".to_string())
+        .and_then(|path| crate::profiles::edit(&path, change));
+    if let Err(e) = &result {
+        tracing::warn!("game profiles not saved: {e}");
+    }
+    EDIT_ERROR.with(|x| *x.borrow_mut() = result.err());
+    post(owner, super::ID_PROFILES_EDITED);
 }
 
 pub fn set_profiles(view: ProfilesView) {
@@ -95,32 +121,50 @@ fn apply_profiles(w: &MainWindow, s: &HeadsetState) {
     w.set_has_eq_profiles(s.caps.eq.as_ref().is_some_and(|e| e.profiles));
     let v = PROFILES_VIEW.with(|v| v.borrow().clone());
     w.set_profiles_on(v.on);
-    w.set_profiles_error(v.error.clone().unwrap_or_default().into());
+    let error = EDIT_ERROR.with(|x| x.borrow().clone()).or(v.error.clone());
+    w.set_profiles_error(error.unwrap_or_default().into());
     let status = match (&v.applied, v.on) {
-        (_, false) => "Off. Turn it on to switch the EQ when a listed game starts.".to_string(),
-        (Some(name), true) => format!("In use now: {name}"),
-        (None, true) => "On. Waiting for a listed game, or for the headset.".to_string(),
+        (_, false) => "Off. When on, the EQ changes to a game's curve while it runs.".to_string(),
+        (Some(name), true) => format!("On. In use now: {name}"),
+        (None, true) => "On. Waiting for a game below, or for the headset.".to_string(),
     };
     w.set_profiles_status(status.into());
     let file = v.file.unwrap_or_default();
-    w.set_profiles_default(file.default.clone().unwrap_or_default().into());
+    let default = file.default.as_deref().and_then(|d| {
+        file.profiles
+            .iter()
+            .position(|p| p.name.eq_ignore_ascii_case(d))
+    });
+    w.set_default_options(list(
+        std::iter::once("Leave the EQ as it is".into())
+            .chain(file.profiles.iter().map(|p| p.name.as_str().into()))
+            .collect(),
+    ));
+    w.set_default_index(default.map_or(0, |i| i as i32 + 1));
+    w.set_programs(list(v.programs.iter().map(|p| p.as_str().into()).collect()));
     w.set_profile_rows(list(
         file.profiles
             .iter()
             .map(|p| ProfileRow {
                 name: p.name.clone().into(),
                 games: if p.processes.is_empty() {
-                    "no game".into()
+                    "no program: for when no game runs".into()
                 } else {
                     p.processes.join(", ").into()
                 },
-                // Only when it says more than the name does.
-                curve: Some(curve_label(p))
-                    .filter(|c| *c != p.name)
-                    .map(|c| format!("curve: {c}"))
-                    .unwrap_or_default()
-                    .into(),
+                curve: match (&p.preset, p.bands) {
+                    (Some(key), None) => headset_protocol::LIBRARY
+                        .iter()
+                        .position(|l| l.key == key)
+                        .map_or(-1, |i| i as i32),
+                    _ => -1,
+                },
+                curve_label: curve_label(p).into(),
                 applied: v.on && v.applied.as_deref() == Some(p.name.as_str()),
+                is_default: file
+                    .default
+                    .as_deref()
+                    .is_some_and(|d| d.eq_ignore_ascii_case(&p.name)),
             })
             .collect(),
     ));
@@ -196,6 +240,26 @@ fn wire(w: &MainWindow, owner: isize) {
     w.on_toggle_profiles(move || post(owner, ID_GAME_PROFILES));
     w.on_edit_profiles(move || post(owner, ID_EDIT_PROFILES));
     w.on_apply_library(move |i| post(owner, at(ID_LIBRARY_BASE, i, 19)));
+    w.on_set_curve(move |p, c| {
+        if let Some(l) = headset_protocol::LIBRARY.get(c.max(0) as usize) {
+            change_profiles(owner, |f| f.set_preset(p.max(0) as usize, l.key));
+        }
+    });
+    w.on_remove_profile(move |p| change_profiles(owner, |f| f.remove(p.max(0) as usize)));
+    w.on_set_default(move |i| {
+        change_profiles(owner, |f| f.set_default((i > 0).then(|| i as usize - 1)));
+    });
+    w.on_add_game(move |i| {
+        let exe = PROFILES_VIEW.with(|v| v.borrow().programs.get(i.max(0) as usize).cloned());
+        if let Some(exe) = exe {
+            change_profiles(owner, |f| {
+                f.add_game(&exe);
+            });
+        }
+    });
+    w.on_toggle_auto_update(move || post(owner, ID_AUTO_UPDATE));
+    w.on_check_update(move || post(owner, ID_CHECK_UPDATE));
+    w.on_install_update(move || post(owner, ID_INSTALL_UPDATE));
     w.on_set_extra(move |i, c| post(owner, ID_EXTRA_BASE + at(0, i, 9) * 20 + at(0, c, 19)));
     w.on_set_appearance(move |i| post(owner, at(ID_APPEARANCE_BASE, i, 2)));
     w.on_choose_output(move |slot, i| {
@@ -355,8 +419,14 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
         .filter(|_| live && dongle)
         .and_then(|v| WHEEL_FUNCTIONS.iter().position(|(x, _)| *x == v));
     w.set_wheel_active(wheel.map_or(-1, |i| i as i32));
+    w.set_wheel_meaning(crate::state::wheel_meaning(s.wheel.filter(|_| live && dongle)).into());
 
     apply_profiles(w, s);
+    let update = crate::update::status();
+    w.set_auto_update(crate::settings::auto_update());
+    w.set_update_status(update.text().into());
+    w.set_update_available(update.available().is_some());
+    w.set_update_busy(update.busy());
 
     // What the headset has; the rest is left out.
     let caps = &s.caps;

@@ -21,8 +21,11 @@ export struct ExtraRow {
 export struct ProfileRow {
     name: string,
     games: string,
-    curve: string,
+    // Index into `library`; -1 for a curve of the profile's own.
+    curve: int,
+    curve-label: string,
     applied: bool,
+    is-default: bool,
 }
 
 // One supported headset model, plugged in or not.
@@ -683,6 +686,16 @@ export component MainWindow inherits Window {
     callback edit-profiles();
     // Index into `library`.
     callback apply-library(int);
+    // Profile index, then index into `library`.
+    callback set-curve(int, int);
+    callback remove-profile(int);
+    // Index into `default-options`: 0 is none, then the profiles.
+    callback set-default(int);
+    // Index into `programs`.
+    callback add-game(int);
+    callback toggle-auto-update();
+    callback check-update();
+    callback install-update();
     // By index: output switch, split, low battery, Synapse, hotkeys, startup.
     callback toggle(int);
     callback set-appearance(int);
@@ -710,10 +723,18 @@ export component MainWindow inherits Window {
     in property <bool> profiles-on;
     in property <string> profiles-status;
     in property <string> profiles-error;
-    in property <string> profiles-default;
     in property <[ProfileRow]> profile-rows;
     in property <[string]> library;
+    in property <[string]> default-options;
+    in property <int> default-index;
+    // The programs with a window open now, to add as games.
+    in property <[string]> programs;
+    in property <bool> auto-update;
+    in property <string> update-status;
+    in property <bool> update-available;
+    in property <bool> update-busy;
     in property <int> wheel-active: -1;
+    in property <string> wheel-meaning;
     in property <[bool]> toggles: [false, false, false, false, false, false];
     in property <string> switch-problem;
     in property <string> split-problem;
@@ -1166,6 +1187,19 @@ export component MainWindow inherits Window {
                             root.set-eq-preset(i);
                         }
                     }
+                    Rectangle {
+                        width: 12px;
+                    }
+                    Picker {
+                        width: 200px;
+                        label: "Load a vendor EQ curve";
+                        value: "Vendor curves...";
+                        options: root.library;
+                        enabled: root.live;
+                        picked(i) => {
+                            root.apply-library(i);
+                        }
+                    }
                 }
 
                 if root.live && root.eq-slot >= 0 && !root.eq-writable: Text {
@@ -1277,11 +1311,10 @@ export component MainWindow inherits Window {
 
             if root.page == 6 && root.has-eq-profiles: VerticalLayout {
                 spacing: 12px;
-                alignment: start;
                 Card {
                     VerticalLayout {
                         padding: 14px;
-                        spacing: 8px;
+                        spacing: 6px;
                         ToggleRow {
                             title: "Game profiles";
                             desc: root.profiles-status;
@@ -1293,71 +1326,105 @@ export component MainWindow inherits Window {
                         }
                         Separator { }
                         PickerRow {
-                            label: "Vendor EQ curve";
-                            value: "Choose...";
-                            options: root.library;
+                            label: "Add a game";
+                            value: root.programs.length > 0 ? "Pick a running program..." : "Start the game, then pick it here";
+                            options: root.programs;
                             picked(i) => {
-                                root.apply-library(i);
+                                root.add-game(i);
+                            }
+                        }
+                        PickerRow {
+                            label: "No game running";
+                            value: root.default-options[root.default-index];
+                            options: root.default-options;
+                            picked(i) => {
+                                root.set-default(i);
                             }
                         }
                     }
                 }
                 Card {
-                    VerticalLayout {
-                        padding: 1px;
-                        for r[i] in root.profile-rows: Rectangle {
-                            height: 34px;
-                            background: r.applied ? Theme.seg : transparent;
-                            if i > 0: Rectangle {
-                                y: 0;
-                                height: 1px;
-                                background: Theme.line;
+                    vertical-stretch: 1;
+                    Flickable {
+                        content-height: root.profile-rows.length * 44px + 40px;
+                        VerticalLayout {
+                            padding: 1px;
+                            alignment: start;
+                            for r[i] in root.profile-rows: Rectangle {
+                                height: 44px;
+                                background: r.applied ? Theme.seg : transparent;
+                                if i > 0: Rectangle {
+                                    y: 0;
+                                    height: 1px;
+                                    background: Theme.line;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        Text {
+                                            text: r.name + (r.is-default ? "  (no game running)" : "") + (r.applied ? "  - in use" : "");
+                                            font-size: 13px;
+                                            font-weight: r.applied ? 600 : 400;
+                                            color: r.applied ? Theme.accent : Theme.text;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: r.games;
+                                            font-size: 11px;
+                                            color: Theme.muted;
+                                            overflow: elide;
+                                        }
+                                    }
+                                    Picker {
+                                        y: 5px;
+                                        width: 190px;
+                                        label: "EQ curve for " + r.name;
+                                        value: r.curve-label;
+                                        options: root.library;
+                                        picked(c) => {
+                                            root.set-curve(i, c);
+                                        }
+                                    }
+                                    Pressable {
+                                        width: 34px;
+                                        label: "Remove " + r.name;
+                                        background: self.hovered ? Theme.seg : transparent;
+                                        clicked => {
+                                            root.remove-profile(i);
+                                        }
+                                        Text {
+                                            text: "x";
+                                            font-size: 14px;
+                                            color: Theme.muted;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                             }
-                            HorizontalLayout {
-                                padding-left: 16px;
-                                padding-right: 16px;
-                                spacing: 10px;
-                                Text {
-                                    text: r.name + (r.name == root.profiles-default ? " (default)" : "");
-                                    font-size: 13px;
-                                    font-weight: r.applied ? 600 : 400;
-                                    color: r.applied ? Theme.accent : Theme.text;
-                                    vertical-alignment: center;
+                            Pressable {
+                                label: "Edit the profile file";
+                                height: 36px;
+                                background: self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
+                                clicked => {
+                                    root.edit-profiles();
+                                }
+                                Rectangle {
+                                    y: 0;
+                                    height: 1px;
+                                    background: Theme.line;
                                 }
                                 Text {
-                                    horizontal-stretch: 1;
-                                    text: r.games;
-                                    font-size: 11px;
-                                    color: Theme.muted;
-                                    vertical-alignment: center;
-                                    overflow: elide;
-                                }
-                                Text {
-                                    text: r.curve;
+                                    x: 16px;
+                                    text: "Edit the file instead (own curves, several programs per profile)...";
                                     font-size: 12px;
                                     color: Theme.muted;
                                     vertical-alignment: center;
                                 }
-                            }
-                        }
-                        Pressable {
-                            label: "Edit game profiles";
-                            height: 36px;
-                            background: self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
-                            clicked => {
-                                root.edit-profiles();
-                            }
-                            Rectangle {
-                                y: 0;
-                                height: 1px;
-                                background: Theme.line;
-                            }
-                            Text {
-                                x: 16px;
-                                text: "Edit game profiles...  (opens profiles.json; changes apply on save)";
-                                font-size: 12px;
-                                color: Theme.text;
-                                vertical-alignment: center;
                             }
                         }
                     }
@@ -1499,7 +1566,7 @@ export component MainWindow inherits Window {
                             color: Theme.text;
                         }
                         Text {
-                            text: "What the wheel on the ear cup adjusts. Stored on the headset.";
+                            text: root.wheel-meaning + " Stored on the headset.";
                             font-size: 12px;
                             color: Theme.muted;
                             wrap: word-wrap;
@@ -1508,7 +1575,7 @@ export component MainWindow inherits Window {
                             alignment: start;
                             Segmented {
                                 width: 420px;
-                                items: ["Mix", "Mic", "Bluetooth", "Off"];
+                                items: ["Game/Chat", "Mic monitor", "BT volume", "Off"];
                                 active: root.wheel-active;
                                 enabled: root.wheel-active >= 0;
                                 picked(i) => {
@@ -1602,6 +1669,48 @@ export component MainWindow inherits Window {
                             on: root.toggles[4];
                             toggled => {
                                 root.toggle(4);
+                            }
+                        }
+                    }
+                }
+                Card {
+                    VerticalLayout {
+                        ToggleRow {
+                            title: "Check for updates";
+                            desc: root.update-status;
+                            on: root.auto-update;
+                            toggled => {
+                                root.toggle-auto-update();
+                            }
+                        }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            padding-bottom: 14px;
+                            alignment: start;
+                            Pressable {
+                                width: 200px;
+                                height: 32px;
+                                border-radius: 8px;
+                                border-width: 1px;
+                                border-color: root.update-available ? Theme.accent : Theme.line;
+                                background: root.update-available ? Theme.accent : self.hovered ? Theme.seg : transparent;
+                                enabled: !root.update-busy;
+                                label: root.update-available ? "Install update" : "Check now";
+                                clicked => {
+                                    if root.update-available {
+                                        root.install-update();
+                                    } else {
+                                        root.check-update();
+                                    }
+                                }
+                                Text {
+                                    text: parent.label;
+                                    font-size: 13px;
+                                    color: root.update-available ? Theme.on-accent : Theme.text;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
                             }
                         }
                     }

@@ -207,6 +207,87 @@ impl ProfileFile {
     pub fn to_pretty_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("plain data serialises")
     }
+
+    /// Gives a profile one of the library's curves, in place of its own.
+    pub fn set_preset(&mut self, index: usize, key: &str) {
+        if let Some(p) = self.profiles.get_mut(index) {
+            p.preset = Some(key.to_string());
+            p.bands = None;
+        }
+    }
+
+    /// Adds a profile for a program, named after it, with the Game curve.
+    /// A program some profile already lists is not added twice. Returns the
+    /// index of the profile that lists it.
+    pub fn add_game(&mut self, exe: &str) -> usize {
+        if let Some(i) = self
+            .profiles
+            .iter()
+            .position(|p| p.processes.iter().any(|x| x.eq_ignore_ascii_case(exe)))
+        {
+            return i;
+        }
+        let stem = exe
+            .strip_suffix(".exe")
+            .or(exe.strip_suffix(".EXE"))
+            .unwrap_or(exe);
+        let mut name = stem.to_string();
+        let mut n = 2;
+        while self.find(&name).is_some() {
+            name = format!("{stem} {n}");
+            n += 1;
+        }
+        // Before the profiles without a game, so it is matched first.
+        let at = self
+            .profiles
+            .iter()
+            .position(|p| p.processes.is_empty())
+            .unwrap_or(self.profiles.len());
+        self.profiles.insert(
+            at,
+            Profile {
+                name,
+                preset: Some("game".into()),
+                bands: None,
+                processes: vec![exe.to_string()],
+            },
+        );
+        at
+    }
+
+    /// Removes a profile, and the default with it when it named that one.
+    pub fn remove(&mut self, index: usize) {
+        if index >= self.profiles.len() {
+            return;
+        }
+        let gone = self.profiles.remove(index);
+        if self
+            .default
+            .as_deref()
+            .is_some_and(|d| d.eq_ignore_ascii_case(&gone.name))
+        {
+            self.default = None;
+        }
+    }
+
+    /// The profile used while no listed game runs, or none.
+    pub fn set_default(&mut self, index: Option<usize>) {
+        self.default = index
+            .and_then(|i| self.profiles.get(i))
+            .map(|p| p.name.clone());
+    }
+}
+
+/// Changes the profile file in place: reads it (or the seed, when there is
+/// none yet), applies `change`, writes it back. A file that does not parse is
+/// left alone, so a hand edit with a typo is not thrown away.
+pub fn edit(path: &Path, change: impl FnOnce(&mut ProfileFile)) -> Result<(), String> {
+    ensure_file(path).map_err(|e| e.to_string())?;
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut file = ProfileFile::parse(&text)?;
+    change(&mut file);
+    file.check()?;
+    std::fs::write(path, file.to_pretty_json()).map_err(|e| e.to_string())
 }
 
 /// `%APPDATA%\HeadsetTray\profiles.json`, or `None` without an `APPDATA`.
@@ -310,6 +391,53 @@ pub const PROFILE_SLOT: u8 = TRAY_SLOT;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_game_gets_its_own_profile_once_and_ahead_of_the_default() {
+        let mut f = ProfileFile::seed();
+        let before = f.profiles.len();
+        let i = f.add_game("Cyberpunk2077.exe");
+        assert_eq!(f.profiles.len(), before + 1);
+        assert_eq!(f.profiles[i].name, "Cyberpunk2077");
+        assert_eq!(f.profiles[i].processes, ["Cyberpunk2077.exe"]);
+        assert!(f.profiles[i + 1..].iter().all(|p| p.processes.is_empty()));
+        assert_eq!(f.add_game("cyberpunk2077.exe"), i);
+        assert_eq!(f.profiles.len(), before + 1);
+        assert!(f.check().is_ok());
+    }
+
+    #[test]
+    fn curves_defaults_and_removal_stay_consistent() {
+        let mut f = ProfileFile::seed();
+        let i = f.add_game("x.exe");
+        f.set_preset(i, "cs2");
+        assert_eq!(f.profiles[i].preset.as_deref(), Some("cs2"));
+        f.set_default(Some(i));
+        assert_eq!(f.default.as_deref(), Some("x"));
+        f.remove(i);
+        assert_eq!(f.default, None);
+        assert!(f.check().is_ok());
+        f.set_default(None);
+        assert_eq!(f.default, None);
+    }
+
+    #[test]
+    fn editing_a_broken_file_leaves_it_alone() {
+        let dir = std::env::temp_dir().join(format!("ht-edit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("profiles.json");
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(edit(&path, |f| f.set_default(None)).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+        std::fs::remove_file(&path).unwrap();
+        edit(&path, |f| {
+            f.add_game("y.exe");
+        })
+        .unwrap();
+        let f = ProfileFile::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(f.profiles.iter().any(|p| p.name == "y"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     use super::*;
 
     fn running(names: &[&str]) -> HashSet<String> {

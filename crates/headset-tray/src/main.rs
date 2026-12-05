@@ -325,7 +325,7 @@ fn run_render_panel() {
         mic_mute_os: Some(false),
         warn_vendor_software: false,
     };
-    cases.push(("v2-pro", v2_state, View::Main));
+    cases.push(("v2-pro", v2_state.clone(), View::Main));
 
     cases.push(("settings", base.clone(), View::Settings));
 
@@ -386,7 +386,8 @@ fn run_render_panel() {
     let mut synapse_slot = base.clone();
     synapse_slot.eq = base.eq.map(|t| headset_protocol::EqTable { slot: 5, ..t });
     let mut ps = base.clone();
-    ps.product_id = None;
+    ps.device.caps = headset_driver::capabilities_of(v3, headset_device::V3_PRO_PS_DONGLE);
+    ps.product_id = Some(headset_device::V3_PRO_PS_DONGLE);
     ps.wheel = None;
     let window_cases = [
         ("window-overview", base.clone(), 0),
@@ -405,6 +406,9 @@ fn run_render_panel() {
         ("window-headset-ps", ps, 4),
         ("window-app", base.clone(), 5),
         ("light-window-app", base.clone(), 5),
+        ("window-v2-overview", v2_state.clone(), 0),
+        ("window-v2-sound", v2_state.clone(), 1),
+        ("window-v2-headset", v2_state.clone(), 4),
     ];
     cases.push(("disconnected", off, View::Main));
 

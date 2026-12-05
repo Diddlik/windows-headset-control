@@ -2,10 +2,16 @@
 
 Control your Razer BlackShark V3 Pro or V2 Pro headset from the Windows tray, without running Synapse.
 
-<img src="docs/images/panel.png" alt="The tray panel: battery, microphone state, game/chat balance, and noise control" width="342">
+> This is a fork of [cunningorb/windows-headset-control](https://github.com/cunningorb/windows-headset-control),
+> developed further here: main window, equalizer, game profiles, output routing, and support
+> for more than one headset model, starting with the BlackShark V2 Pro.
 
-Battery, microphone mute, sidetone, game/chat balance, and noise cancellation — in a panel
-that opens from the notification area and closes when you click away. It uses around 30 MB
+<img src="docs/images/panel.png" alt="The tray panel on the V3 Pro: battery, microphone, game/chat balance, sidetone, noise control and equalizer" width="300"> <img src="docs/images/panel-v2-pro.png" alt="The tray panel on the V2 Pro: battery, microphone, sidetone, do not disturb, auto power off and mic EQ" width="300">
+
+Battery, microphone mute, sidetone, game/chat balance, noise cancellation and the
+equalizer, in a panel that opens from the notification area and closes when you click
+away. The panel shows only what your headset has: the V3 Pro on the left, the V2 Pro on
+the right. A main window has room for the rest. It uses around 30 MB
 of memory and starts with Windows if you let it.
 
 - Runs as a normal user. No administrator rights.
@@ -39,7 +45,7 @@ prints nothing, this can't talk to your headset.
 
 ## Install
 
-**[Download the latest release](https://github.com/cunningorb/windows-headset-control/releases/latest)**
+**[Download the latest release](https://github.com/Diddlik/windows-headset-control/releases/latest)**
 and run the setup executable. It installs for you only, adds a Start menu entry, and offers
 to start with Windows.
 
@@ -75,7 +81,7 @@ PC variant the battery reads `CHARGING` while the cable is in, and settings offe
 volume, or off). That setting is only offered through the dongle, the one path where it
 was observed.
 
-<img src="docs/images/panel-noise.png" alt="Ambient mode selected, with the ANC level retained" width="342">
+<img src="docs/images/panel-noise.png" alt="Ambient mode selected, with the ANC level retained" width="300">
 
 ANC has four levels. Ambient has none — so the level track goes quiet in that mode, but
 keeps showing where ANC will land when you switch back, because the headset remembers.
@@ -161,10 +167,39 @@ The panel **follows your Windows light or dark setting** by default. **Appearanc
 settings overrides that — auto, dark, or light. If you use Windows high contrast, it wins
 over all three.
 
+### The main window
+
+Double-click the tray icon, or pick **Open window** in its menu. It has six pages:
+Overview, Sound, Equalizer, Output routing, Headset and App. Every control does the
+same thing as in the panel: it sends when you let go, and shows what the headset reads
+back.
+
+<img src="docs/images/window-overview.png" alt="Main window, Overview page" width="440"> <img src="docs/images/window-eq.png" alt="Main window, Equalizer page with ten band sliders over the curve" width="440">
+
+The **Equalizer** page has a slider for each of the ten bands over the curve. The
+**Headset** page lists what only your headset has: the wheel function on the V3 Pro's PC
+dongle, or do not disturb, auto power off and mic EQ on the V2 Pro.
+
+<img src="docs/images/window-v2-headset.png" alt="Main window, Headset page on the V2 Pro" width="440">
+
+### More than one headset
+
+With two supported headsets plugged in, the panel's settings and the window's Headset
+page show **Headset in use**. Your choice is kept. A headset on its USB cable and through
+its own dongle counts once, and the cable wins.
+
+### The BlackShark V2 Pro
+
+The V2 Pro's sidetone level is never read back by the headset, so the app shows the
+value it sent, marked `(sent)`. The same goes for mic EQ. When the V2 Pro dongle gets no
+answer, the app shows the headset as off; it does not ask you to replug the dongle.
+
 ## Good to know
 
-It's **alpha**. It works on the author's hardware and is covered by a few hundred tests,
-but it speaks a reconstructed protocol and has been used on exactly one headset.
+It's a **beta**. It works on the author's V3 Pro and is covered by a few hundred tests,
+but it speaks a reconstructed protocol. **V2 Pro support has not been tested on hardware
+by this project**; it is built from m0n0rail's captures and needs confirming on a real
+headset. Reports are welcome in the issues.
 
 It sends vendor-specific commands to hardware. It performs no firmware access of any kind,
 and every command it can send was observed being sent by Razer's own software — but no
@@ -180,6 +215,23 @@ different: it lives on the headset, and `headsetctl eq` reads and switches it.
 
 `headsetctl` ships alongside the tray. Every command takes `--json`, and
 `--include-sensitive` to reveal device paths (redacted by default).
+
+`status` and `apply` work on every supported headset. `--device <key>` picks one when
+several are plugged in:
+
+```
+> headsetctl status --supported      # the supported headsets and their keys
+> headsetctl status
+BlackShark V2 Pro (razer-blackshark-v2-pro)
+  link       connected (2.4 GHZ)
+  battery    55%
+  ...
+> headsetctl apply sidetone 8
+> headsetctl apply do-not-disturb 1
+> headsetctl --device razer-blackshark-v3-pro status
+```
+
+The commands below speak the V3 Pro's protocol by parameter and refuse other headsets:
 
 ```
 > headsetctl get battery
@@ -200,7 +252,8 @@ noise-cancellation: ambient (anc level 2)
 
 | Command | Writes to the device |
 | --- | --- |
-| `list`, `inspect`, `probe`, `watch` | no |
+| `list`, `inspect`, `probe`, `watch`, `status` | no (`status` sends read requests) |
+| `apply <name> <value>` | yes, then reads back where the headset allows |
 | `get <name>` | sends a read request |
 | `set <name> <value>` | yes |
 | `noise` | reads; writes only when given `--mode` or `--level` |

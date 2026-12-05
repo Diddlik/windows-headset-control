@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.0-beta.1] - 2026-12-05
+
+First beta of this fork. Untested on V2 Pro hardware by this project.
+
 ### Added
 
 - **BlackShark V2 Pro** (`0x0555`), from m0n0rail's captures in issue #5: battery, link,

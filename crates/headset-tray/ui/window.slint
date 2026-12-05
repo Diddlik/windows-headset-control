@@ -1,0 +1,445 @@
+// The main window: change things at leisure. Layout and copy follow
+// docs/design/redesign/Window.dc.html; colours are set from ui/theme.rs at
+// runtime, so the panel and the window always agree on the palette.
+
+export global Theme {
+    in property <color> bg;
+    in property <color> card;
+    in property <color> line;
+    in property <color> seg;
+    in property <color> text;
+    in property <color> muted;
+    in property <color> accent;
+    in property <color> on-accent;
+    in property <color> live;
+    in property <color> danger;
+    in property <color> danger-bg;
+    in property <color> warn;
+    in property <color> warn-bg;
+}
+
+component Caption inherits Text {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.88px;
+    color: Theme.muted;
+}
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+// Anything clickable. Reachable with Tab, activated with Space or Enter, and
+// announced as a button, which is the reason this window is not drawn by hand.
+component Pressable inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    out property <bool> hovered: ta.has-hover;
+    callback clicked;
+
+    accessible-role: button;
+    accessible-label: label;
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == Key.Return) {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            fs.focus();
+            root.clicked();
+        }
+    }
+
+    Rectangle {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+}
+
+component NavItem inherits Pressable {
+    in property <bool> current;
+    height: 38px;
+    border-radius: 8px;
+    background: current ? Theme.seg : self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
+    // Where seg is the background colour (high contrast), outline instead.
+    border-width: current && Theme.seg == Theme.bg ? 1px : 0px;
+    border-color: Theme.line;
+    accessible-item-selected: current;
+
+    Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.label;
+        font-size: 14px;
+        font-weight: root.current ? 600 : 400;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+}
+
+struct SummaryRow {
+    label: string,
+    value: string,
+    page: int,
+}
+
+export component MainWindow inherits Window {
+    title: "Headset Tray";
+    // Fixed size, as the design asks: the content is laid out for it.
+    width: 900px;
+    height: 640px;
+    background: Theme.bg;
+    default-font-family: "Segoe UI";
+
+    in property <string> device-name;
+    in property <string> status-text;
+    in property <color> dot;
+    in property <string> battery-caption;
+    in property <string> battery-text;
+    // 0..1, or negative while unknown.
+    in property <float> battery-fraction: -1;
+    in property <color> battery-color;
+    in property <string> mic-text;
+    in property <string> mic-sub;
+    in property <color> mic-color;
+    in property <bool> mic-muted;
+    in property <bool> mic-clickable;
+    in property <string> conn-short;
+    in property <string> conn-sub;
+    in property <string> banner;
+    in property <string> mix-text;
+    in property <string> side-text;
+    in property <string> noise-text;
+    in property <string> eq-text;
+    in-out property <int> page: 0;
+
+    callback refresh();
+    callback toggle-mic();
+
+    property <[string]> pages: ["Overview", "Sound", "Equalizer", "Output routing", "Headset", "App"];
+
+    HorizontalLayout {
+        // ---- sidebar -------------------------------------------------------
+        Rectangle {
+            width: 220px;
+
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Theme.line;
+            }
+
+            VerticalLayout {
+                padding: 16px;
+                padding-left: 12px;
+                padding-right: 13px;
+                spacing: 14px;
+
+                Card {
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Rectangle {
+                                width: 9px;
+                                Rectangle {
+                                    width: 9px;
+                                    height: 9px;
+                                    border-radius: 4.5px;
+                                    background: root.dot;
+                                }
+                            }
+                            Text {
+                                text: root.device-name;
+                                font-size: 14px;
+                                font-weight: 600;
+                                color: Theme.text;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: root.status-text;
+                            font-size: 11px;
+                            color: Theme.muted;
+                        }
+                        HorizontalLayout {
+                            Text {
+                                text: root.battery-text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: root.battery-color;
+                            }
+                            Text {
+                                horizontal-alignment: right;
+                                text: "Mic " + root.mic-text;
+                                font-size: 13px;
+                                font-weight: 600;
+                                color: root.mic-color;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 2px;
+                    for p[i] in root.pages: NavItem {
+                        label: p;
+                        current: root.page == i;
+                        clicked => {
+                            root.page = i;
+                        }
+                    }
+                }
+
+                Rectangle { }
+
+                Text {
+                    text: "All values come from the headset. A value shown as -- has not been read yet. Closing this window keeps the tray icon running.";
+                    wrap: word-wrap;
+                    font-size: 11px;
+                    color: Theme.muted;
+                }
+            }
+        }
+
+        // ---- content -------------------------------------------------------
+        VerticalLayout {
+            padding-top: 24px;
+            padding-bottom: 24px;
+            padding-left: 28px;
+            padding-right: 28px;
+            spacing: 16px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 12px;
+                Text {
+                    text: root.pages[root.page];
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                Pressable {
+                    label: "Refresh";
+                    width: 96px;
+                    height: 34px;
+                    border-radius: 8px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    clicked => {
+                        root.refresh();
+                    }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            commands: "M20 12a8 8 0 1 1-2.3-5.7M20 4v5h-5";
+                            stroke: Theme.text;
+                            stroke-width: 2px;
+                        }
+                        Text {
+                            text: "Refresh";
+                            font-size: 13px;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            if root.banner != "": Rectangle {
+                background: Theme.warn-bg;
+                border-color: Theme.warn;
+                border-width: 1px;
+                border-radius: 10px;
+                HorizontalLayout {
+                    padding: 10px;
+                    padding-left: 14px;
+                    Text {
+                        text: root.banner;
+                        font-size: 13px;
+                        color: Theme.text;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if root.page == 0: VerticalLayout {
+                spacing: 16px;
+
+                tiles := HorizontalLayout {
+                    spacing: 12px;
+                    height: 132px;
+                    // Content is 900 - 220 - 2 * 28 = 624 px wide; the window does not resize.
+                    property <length> tile-w: (624px - 2 * 12px) / 3;
+
+                    Card {
+                        width: tiles.tile-w;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            Caption {
+                                text: root.battery-caption;
+                            }
+                            Text {
+                                text: root.battery-text;
+                                font-size: 36px;
+                                font-weight: 600;
+                                color: root.battery-color;
+                            }
+                            Rectangle {
+                                height: 6px;
+                                border-radius: 3px;
+                                background: Theme.seg;
+                                Rectangle {
+                                    x: 0;
+                                    width: parent.width * max(0, root.battery-fraction);
+                                    border-radius: 3px;
+                                    background: root.battery-color;
+                                }
+                            }
+                        }
+                    }
+
+                    Pressable {
+                        width: tiles.tile-w;
+                        enabled: root.mic-clickable;
+                        label: "Microphone " + root.mic-text + ". " + root.mic-sub;
+                        background: root.mic-muted ? Theme.danger-bg : Theme.card;
+                        border-color: root.mic-muted ? Theme.danger : Theme.line;
+                        border-width: 1px;
+                        border-radius: 12px;
+                        clicked => {
+                            root.toggle-mic();
+                        }
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            Caption {
+                                text: "MICROPHONE";
+                            }
+                            Text {
+                                text: root.mic-text;
+                                font-size: 28px;
+                                font-weight: 600;
+                                color: root.mic-color;
+                            }
+                            Text {
+                                text: root.mic-sub;
+                                font-size: 12px;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+
+                    Card {
+                        width: tiles.tile-w;
+                        VerticalLayout {
+                            padding: 16px;
+                            spacing: 8px;
+                            Caption {
+                                text: "CONNECTION";
+                            }
+                            Text {
+                                text: root.conn-short;
+                                font-size: 20px;
+                                font-weight: 600;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.conn-sub;
+                                font-size: 12px;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+                }
+
+                Card {
+                    VerticalLayout {
+                        padding: 1px;
+                        for r[i] in [
+                            { label: "Game / Chat mix", value: root.mix-text, page: 1 },
+                            { label: "Sidetone", value: root.side-text, page: 1 },
+                            { label: "Noise control", value: root.noise-text, page: 1 },
+                            { label: "Equalizer", value: root.eq-text, page: 2 },
+                        ]: Pressable {
+                            label: r.label + ": " + r.value;
+                            height: 48px;
+                            background: self.hovered ? Theme.seg.with-alpha(0.5) : transparent;
+                            clicked => {
+                                root.page = r.page;
+                            }
+                            if i > 0: Rectangle {
+                                y: 0;
+                                height: 1px;
+                                background: Theme.line;
+                            }
+                            HorizontalLayout {
+                                padding-left: 16px;
+                                padding-right: 16px;
+                                spacing: 12px;
+                                Text {
+                                    text: r.label;
+                                    font-size: 14px;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-alignment: right;
+                                    text: r.value;
+                                    font-size: 14px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: 10px;
+                                    text: "›";
+                                    font-size: 14px;
+                                    color: Theme.muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page != 0: Card {
+                height: 120px;
+                Text {
+                    text: "This page is not built yet in the prototype.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                }
+            }
+        }
+    }
+}

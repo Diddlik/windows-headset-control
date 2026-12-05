@@ -25,3 +25,16 @@ tracing-subscriber = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
+# The main window. Software renderer: no GPU context for a mostly static
+# 900x640 window, and no OpenGL or Skia in the build.
+slint = { version = "1.19", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-software",
+    "software-renderer-systemfonts",
+    "accessibility",
+] }
+
+[build-dependencies]
+slint-build = "1.19"

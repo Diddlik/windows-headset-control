@@ -1,7 +1,7 @@
-//! Embeds the application icon.
+//! Compiles the main window's Slint markup and embeds the application icon.
 //!
-//! Uses `windres` from the GNU toolchain this project targets rather than a
-//! resource crate, which keeps the dependency count at zero. A missing
+//! The icon uses `windres` from the GNU toolchain this project targets rather
+//! than a resource crate. A missing
 //! `windres` is a warning and not an error: losing the icon is not a reason to
 //! be unable to build.
 
@@ -14,6 +14,9 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
+    }
+    if let Err(e) = slint_build::compile("ui/window.slint") {
+        panic!("compiling ui/window.slint failed: {e}");
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("headset-tray-rc.o");
 

@@ -41,13 +41,12 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
-    LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
-    SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON, ICONINFO, IDC_ARROW,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WINDOW_EX_STYLE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPED,
+    DestroyMenu, DestroyWindow, GetCursorPos, KillTimer, LoadCursorW, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    TrackPopupMenu, HICON, ICONINFO, IDC_ARROW, MF_SEPARATOR, MF_STRING, TPM_BOTTOMALIGN,
+    TPM_RIGHTALIGN, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU,
+    WM_DESTROY, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 // Not part of any public API: these are the tray's own window plumbing, and
@@ -56,6 +55,7 @@ pub(crate) mod audio;
 pub(crate) mod dpi;
 pub(crate) mod panel;
 pub(crate) mod place;
+pub mod window;
 
 use crate::state::HeadsetState;
 use crate::ui::{self, HitTarget, SliderParam, View};
@@ -90,6 +90,7 @@ const ID_MUTE: usize = 2;
 const ID_REFRESH: usize = 3;
 const ID_STARTUP: usize = 4;
 const ID_SYNAPSE_WARNING: usize = 5;
+const ID_OPEN_WINDOW: usize = 6;
 const ID_SIDETONE_BASE: usize = 100;
 const ID_GAMECHAT_BASE: usize = 200;
 
@@ -399,10 +400,11 @@ pub fn run_ui_with<F: FnOnce(isize)>(
 
         on_window(hwnd.0 as isize);
 
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+        // Slint's loop pumps every window on this thread, the tray's and the
+        // panel's included, so it replaces ours rather than running beside it.
+        // It ends when WM_DESTROY asks it to.
+        if let Err(e) = slint::run_event_loop_until_quit() {
+            tracing::error!("event loop failed: {e}");
         }
         Ok(())
     }
@@ -557,6 +559,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 NIN_SELECT | NIN_KEYSELECT => {
                     with_ctx(toggle_panel);
                 }
+                // A double-click opens the window. Its first click has already
+                // toggled the panel, which the window replaces.
+                WM_LBUTTONDBLCLK => {
+                    with_ctx(|ctx| {
+                        if ctx.panel_visible {
+                            hide_panel(ctx);
+                        }
+                        open_window(ctx);
+                    });
+                }
                 // Replaces WM_RBUTTONUP under version 4, and is also what the
                 // Menu key and Shift+F10 produce on a focused icon. The classic
                 // menu is where Exit lives: the panel design has no room for it.
@@ -580,6 +592,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if ctx.panel_visible {
                         redraw_panel(ctx);
                     }
+                    update_window(ctx);
                 }
             });
             LRESULT(0)
@@ -646,6 +659,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 }
             });
             PostQuitMessage(0);
+            let _ = slint::quit_event_loop();
             LRESULT(0)
         }
         // The user turned high contrast on or off while we were running.
@@ -655,6 +669,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if ctx.panel_visible {
                     redraw_panel(ctx);
                 }
+                update_window(ctx);
             });
             LRESULT(0)
         }
@@ -1334,6 +1349,7 @@ fn on_command(id: usize, ctx: &Ctx) {
         ID_REFRESH => {
             let _ = ctx.commands.send(Command::Refresh);
         }
+        ID_OPEN_WINDOW => open_window(ctx),
         ID_STARTUP => {
             // Point the Run entry at the installed copy when there is one, so
             // enabling startup from a freshly built binary still survives the
@@ -1386,6 +1402,18 @@ fn on_command(id: usize, ctx: &Ctx) {
     }
 }
 
+/// Opens the main window with fresh values, as opening the panel does.
+fn open_window(ctx: &Ctx) {
+    let _ = ctx.commands.send(Command::Refresh);
+    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
+    window::open(ctx.nid.hWnd.0 as isize, &state, ID_REFRESH, ID_MUTE);
+}
+
+fn update_window(ctx: &Ctx) {
+    let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
+    window::update(&state);
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
@@ -1397,6 +1425,12 @@ fn wide(s: &str) -> Vec<u16> {
 /// tray icon with no way to quit is hostile.
 unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
     let Ok(menu) = CreatePopupMenu() else { return };
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        ID_OPEN_WINDOW,
+        PCWSTR(wide("Open window").as_ptr()),
+    );
     let _ = AppendMenuW(
         menu,
         MF_STRING,

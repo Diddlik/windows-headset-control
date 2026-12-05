@@ -390,7 +390,7 @@ pub fn mic_source(state: &HeadsetState) -> &'static str {
 /// Muted by the switch alone, a click would only add a Windows mute under one
 /// that is already showing, so it is not offered. Muted by both, it clears the
 /// Windows half and the line beneath says what is left.
-fn mic_clickable(state: &HeadsetState) -> bool {
+pub fn mic_clickable(state: &HeadsetState) -> bool {
     is_live(state) && !(state.mic_mute_hardware == Some(true) && state.mic_mute_os != Some(true))
 }
 
@@ -614,12 +614,13 @@ pub fn build(state: &HeadsetState, view: View) -> Panel {
 
 // ----------------------------------------------------------------- headers ---
 
-fn main_header(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
-    let c = b.c;
-    // A silent dongle outranks the link state, because the link state is
-    // exactly what a silent dongle has stopped telling us. Reporting SEARCHING
-    // there is what made a wedge indistinguishable from a cold start.
-    let (dot, status) = if state.dongle_silent {
+/// The status dot's colour and the status line under the device name.
+///
+/// A silent dongle outranks the link state, because the link state is exactly
+/// what a silent dongle has stopped telling us. Reporting SEARCHING there is
+/// what made a wedge indistinguishable from a cold start.
+pub fn connection_status(state: &HeadsetState, c: &Palette) -> (Color, String) {
+    if state.dongle_silent {
         (c.warn, "NOT RESPONDING".to_string())
     } else {
         match state.connected {
@@ -627,7 +628,12 @@ fn main_header(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
             Some(false) => (c.muted, "DISCONNECTED".to_string()),
             None => (c.accent, "SEARCHING".to_string()),
         }
-    };
+    }
+}
+
+fn main_header(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
+    let c = b.c;
+    let (dot, status) = connection_status(state, &c);
     b.p.push(Primitive::Circle {
         cx: PAD + 5.0,
         cy: *y + ICON_BTN / 2.0,
@@ -717,7 +723,7 @@ fn sub_header(
 
 // -------------------------------------------------------------------- main ---
 
-fn banner_text(state: &HeadsetState) -> Option<&'static str> {
+pub fn banner_text(state: &HeadsetState) -> Option<&'static str> {
     // A silent dongle outranks the Synapse warning: a caution that something
     // may override these settings is noise when nothing can read or write them
     // at all, and only one banner fits.

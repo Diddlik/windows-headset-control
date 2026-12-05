@@ -351,6 +351,14 @@ fn run_render_panel() {
     off.game_chat = None;
     off.noise = None;
     off.mic_mute_hardware = None;
+    // The main window, offscreen. Same naming rule as the panel cases for the
+    // palette: `light-` and `high-contrast` prefixes pick it.
+    let window_cases = [
+        ("window-overview", base.clone()),
+        ("window-disconnected", off.clone()),
+        ("light-window-overview", base.clone()),
+        ("high-contrast-window", base.clone()),
+    ];
     cases.push(("disconnected", off, View::Main));
 
     // States from the redesign brief that the fixtures above do not cover.
@@ -392,22 +400,23 @@ fn run_render_panel() {
         }
     };
 
-    let mut lines = Vec::new();
-    for (name, state, view) in cases {
-        if args.len() > 1 && !args[1..].iter().any(|a| a == name) {
-            continue;
-        }
-        // One fixture exercises the accessibility palette; the rest are the
-        // sampled one, so the flag is set per case rather than once.
-        // One fixture per palette, so each is diffable. Everything else renders
-        // in the sampled dark palette, and those files must stay byte-identical.
-        headset_tray::ui::theme::set_palette(if name == "high-contrast" {
+    let wanted = |name: &str| args.len() < 2 || args[1..].iter().any(|a| a == name);
+    // One fixture per palette, so each is diffable.
+    let palette_for = |name: &str| {
+        headset_tray::ui::theme::set_palette(if name.starts_with("high-contrast") {
             headset_tray::ui::theme::Which::HighContrast
         } else if name.starts_with("light-") {
             headset_tray::ui::theme::Which::Light
         } else {
             headset_tray::ui::theme::Which::Dark
-        });
+        })
+    };
+    let mut lines = Vec::new();
+    for (name, state, view) in cases {
+        if !wanted(name) {
+            continue;
+        }
+        palette_for(name);
         let panel = ui::build(&state, view);
         match renderer.render(&panel, 1.0) {
             Ok(img) => {
@@ -419,6 +428,20 @@ fn run_render_panel() {
             }
             Err(e) => lines.push(format!("{name}: render failed: {e}")),
         }
+    }
+    for (name, state) in window_cases {
+        if !wanted(name) {
+            continue;
+        }
+        palette_for(name);
+        let path = format!("{dir}\\{name}.png");
+        let saved = headset_tray::win32::window::render_offscreen(&state, 0)
+            .map_err(|e| e.to_string())
+            .and_then(|img| renderer.save_png(&img, &path).map_err(|e| e.to_string()));
+        lines.push(match saved {
+            Ok(()) => format!("{name}: 900x640"),
+            Err(e) => format!("{name}: failed: {e}"),
+        });
     }
     report("Rendered panels", &lines.join("\n"));
 }

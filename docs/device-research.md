@@ -341,6 +341,7 @@ dragging one band at a time in the Game preset: 1 kHz +1 → +2 changed byte 6 o
 been written, including the user's own Game bands after a reset to the factory Game
 bands (`01 02 02 05 05 01 81 02 03 03 03`) and back. Slots 4–8 hold tables too; the vendor
 UI shows two more presets ("Esports"), but slots 4–8 were never written and are not named.
+*Superseded the same day: slots 4–8 were captured being written; see the next section.*
 
 **Byte 3 of `0x60` marks the active slot.** Read with Game active, `0x60[1]` = `01 01 01
 01 01 01` and the others carried `00` in byte 3; with Movie active, `0x60[2]` carried `01`
@@ -354,6 +355,66 @@ sequence came out over the cable for a preset switch and for a band change, so i
 only one this project sends. Over the dongle the sequence was not captured; it is sent
 there with byte 9 = `0x80`, as every other headset-proxied parameter is, on the
 assumption that it behaves as on the cable. That assumption is not evidence.
+
+### EQ library: slots 4–8 and the game presets (2026-12-05, first-party)
+
+Two more USBPcap sessions against the PC variant on its cable (`0x0576`, byte 9 = `00`),
+the vendor software driving it: `eq-presets.pcapng` (Esports 1 → Esports 2 → Game) and
+`eq-library.pcapng` (the vendor UI's "edit EQ list" dialog: Apex Legends, Call of Duty
+and Fortnite added to slots 6–8 and saved, each made active, removed; Counter-Strike 2
+and Halo Infinite added to slots 6–7, saved, each made active, every vendor preset made
+active once, both removed). The original list of six was restored and saved at the end.
+Every write was acknowledged `00`.
+
+**Making a slot 4–8 active is the same five writes** as for slots 0–3. Halo Infinite in
+slot 7:
+
+```text
+0xE1 = 01
+0x95 = 07 00 00 02 02 02 01 01 02 02 02
+0xE0 = 07 07 01 01 0f 00
+0xE1 = 02
+0xEB = 07 00 00 01 01 00 00 00 00 00 00
+```
+
+**`0x60` bytes 2, 4 and 5.** Saving the list wrote `0x15` and `0x60` for all nine slots
+between one `0x61 = 01` and `0x61 = 02`, with no `0x6B`. A slot in the list carried
+byte 2 = `01`; a slot removed from it carried byte 1 = `ff` and byte 2 = `00`, its
+`0x15` table left as it was. Bytes 4–5 are a little-endian number that followed the
+library entry, not the slot: Apex Legends was `0e 00` in slot 6 and Battlefield 6 `1d 01`
+in slot 5 in every session. For slots 4–8 byte 1 equalled the slot; for slots 0–3 it did
+not (Movie in slot 2 carried `03`, Music in slot 3 `02`) and remains unidentified.
+
+| key | vendor name | `0x60` bytes 4–5 | `0x15` bands, 31 Hz … 16 kHz (dB) |
+| --- | --- | --- | --- |
+| standard | Standard | `00 00` | 0 0 0 0 0 0 0 0 0 0 |
+| game | Game | `01 00` | +2 +2 0 0 +1 +1 +2 +3 +3 +3 |
+| music | Music | `02 00` | +2 +2 0 0 +1 -1 -1 +3 +3 +3 |
+| movie | Movie | `03 00` | +3 +3 +3 -1 -4 -4 +2 +3 +3 +3 |
+| valorant | Esports (Valorant) | `0a 00` | +1 +1 -1 0 +2 0 +4 +4 +4 -3 |
+| cs2 | Counter-Strike 2 | `0b 00` | -2 -1 -1 -2 +3 +3 0 +1 +2 +1 |
+| fortnite | Fortnite | `0c 00` | -4 -3 -1 +3 -2 -2 +4 +4 +4 0 |
+| cod | Call of Duty | `0d 00` | -2 0 +3 +3 +3 0 0 +3 +3 0 |
+| apex | Apex Legends | `0e 00` | +2 +2 +3 +3 -1 -2 +1 +4 +2 +2 |
+| halo | Halo Infinite | `0f 00` | 0 0 +2 +2 +2 +1 +1 +2 +2 +2 |
+| battlefield6 | Esports (Battlefield 6) | `1d 01` | +1 +1 +2 +2 +2 -1 -1 +2 +2 +2 |
+
+Each row is the bytes as captured; the vendor UI drew the same curve at the time. The
+vendor library lists further entries (players' personal curves); none was written and
+none is recorded.
+
+**`0x6B` is not constant.** The tail `00 00 01 01 00 00 00 00 00 00` came for slots 0–3, 5
+and 7. The first activation of a freshly saved slot sometimes differed: `04 00 00 01 01
+01 …`, `06 00 00 01 01 01 …`, `06 00 00 00 01 01 01 …`, `07 00 00 01 01 01 …`, `08 00 01
+01 01 00 …`. No pattern was found and nothing is claimed for those bytes. The project
+sends the common tail for every slot, including slot 8, where only a variant was seen.
+
+**What this project does with it.** `headsetctl eq --preset <key>` and the tray's game
+profiles write a curve into slot 8 with the five writes above and the in-use `0x60`
+shape `08 08 01 01 <id>`, without reading slot 8 first: an emptied slot reads
+`08 ff 00 00 ..`, and echoing that back with the active byte set was never observed.
+A curve of the user's own carries the id of the library entry it started from (`00 00`
+when none). Slots 0–3 are never written by this path.
 
 ### What is out of scope of this protocol
 

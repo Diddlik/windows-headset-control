@@ -20,6 +20,14 @@ All notable changes to this project are documented here. The format follows
   sliders over the curve), Output routing (both switches with device pickers), Headset
   (wheel) and App (switches and appearance). Every control runs the same action as the
   panel, sends on release and shows the headset's read-back.
+- **Game profiles** (tray menu, off by default). While a listed program runs, its EQ
+  curve is on the headset; when it ends, the default comes back. Profiles live in
+  `%APPDATA%\HeadsetTray\profiles.json`, which starts with Battlefield 6, Apex Legends,
+  Call of Duty, Fortnite, Counter-Strike 2, Halo Infinite and Valorant bound to their
+  executables, and the user's Game preset as the default. Curves go to slot 8, so the
+  four vendor presets are never overwritten.
+- **EQ library** (`headsetctl eq --library`, `eq --preset <key>`): the eleven vendor
+  library curves whose bytes were captured, with the id the headset stores for each.
 
 ### Changed
 

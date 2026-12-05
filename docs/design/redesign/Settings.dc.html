@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Headset panel – settings</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 342px; box-sizing: border-box; background: {{c.bg}}; color: {{c.text}}; border: 1px solid {{c.line}}; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif">
+
+  <div style="display: flex; align-items: center; gap: 10px">
+    <a href="Main.dc.html" aria-label="Back" style="width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: {{c.seg}}; color: {{c.text}}">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
+    </a>
+    <h1 style="margin: 0; font-size: 15px; font-weight: 600">Settings</h1>
+  </div>
+
+  <section style="display: flex; flex-direction: column; gap: 6px">
+    <h2 style="margin: 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">HEADSET <span style="font-weight: 400; letter-spacing: 0">· stored on the headset</span></h2>
+    <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+      <div>
+        <div style="font-size: 14px">Headset wheel</div>
+        <div style="font-size: 12px; color: {{c.muted}}">What the wheel on the ear cup adjusts.</div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+        <sc-for list="{{wheel}}" as="it" hint-placeholder-count="4">
+          <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" aria-label="{{it.aria}}" style="height: 34px; border: 0; border-radius: 8px; font-size: 12px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+        </sc-for>
+      </div>
+      <div style="font-size: 11px; color: {{c.muted}}">PC model over the dongle only. Hidden on USB cable and PS model.</div>
+    </div>
+  </section>
+
+  <sc-for list="{{groups}}" as="g" hint-placeholder-count="2">
+    <section style="display: flex; flex-direction: column; gap: 6px">
+      <h2 style="margin: 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">{{g.title}} <span style="font-weight: 400; letter-spacing: 0">{{g.sub}}</span></h2>
+      <div style="background: {{c.line}}; border: 1px solid {{c.line}}; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; gap: 1px">
+        <sc-for list="{{g.rows}}" as="r" hint-placeholder-count="2">
+          <div style="background: {{c.card}}; display: flex; flex-direction: column">
+            <div style="display: flex; align-items: center; gap: 12px; padding: 10px 12px">
+              <div style="flex: 1; min-width: 0">
+                <div style="font-size: 14px">{{r.title}}</div>
+                <div style="font-size: 12px; line-height: 1.35; color: {{r.descColor}}">{{r.desc}}</div>
+              </div>
+              <button onClick="{{r.toggle}}" aria-pressed="{{r.on}}" aria-label="{{r.title}}" style="flex: none; width: 46px; height: 28px; border-radius: 14px; border: 1px solid {{r.swLine}}; padding: 3px; background: {{r.swBg}}; display: flex; justify-content: {{r.swJc}}">
+                <span style="width: 20px; height: 20px; border-radius: 50%; background: {{r.knob}}"></span>
+              </button>
+            </div>
+            <sc-for list="{{r.subs}}" as="d" hint-placeholder-count="0">
+              <a href="DevicePicker.dc.html" style="display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 12px 0 24px; border-top: 1px solid {{c.line}}; color: {{c.text}}; text-decoration: none; font-size: 13px">
+                <span style="flex: 1">{{d.label}}</span>
+                <span style="color: {{c.muted}}; font-size: 12px; max-width: 130px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">{{d.value}}</span>
+                <span aria-hidden="true" style="color: {{c.muted}}">›</span>
+              </a>
+            </sc-for>
+          </div>
+        </sc-for>
+      </div>
+    </section>
+  </sc-for>
+
+  <section style="display: flex; flex-direction: column; gap: 6px">
+    <h2 style="margin: 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">APPEARANCE</h2>
+    <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px">
+      <div style="font-size: 12px; color: {{c.muted}}">{{themeDesc}}</div>
+      <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+        <sc-for list="{{themes}}" as="it" hint-placeholder-count="3">
+          <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" style="height: 34px; border: 0; border-radius: 8px; font-size: 12px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+        </sc-for>
+      </div>
+    </div>
+  </section>
+
+  <div style="font-size: 11px; color: {{c.muted}}; text-align: center">Headset Tray 0.2.0 · right-click the tray icon to exit</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light","contrast"],"default":"dark"},"hotkeyConflict":{"editor":"boolean","default":true},"$preview":{"width":342,"height":1020}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { on: { startup: true, synapse: true, battery: true, hotkeys: true, autoswitch: true, split: false }, wheel: 'mix', look: 'auto' };
+  }
+  renderVals() {
+    const P = {
+      dark: { bg: '#16171A', card: '#1F2125', line: '#2E3137', seg: '#2A2D33', text: '#ECEDEF', muted: '#A3A7AF', accent: '#5AA9FF', accentFg: '#0B1A2B', danger: '#FF7A7A' },
+      light: { bg: '#F4F5F7', card: '#FFFFFF', line: '#DADDE2', seg: '#E9EBEF', text: '#16171A', muted: '#555A62', accent: '#1A64C8', accentFg: '#FFFFFF', danger: '#C0362F' },
+      contrast: { bg: '#000000', card: '#000000', line: '#FFFFFF', seg: '#000000', text: '#FFFFFF', muted: '#FFFFFF', accent: '#FFFF00', accentFg: '#000000', danger: '#FF8080' }
+    };
+    const c = P[this.props.theme ?? 'dark'] || P.dark;
+    const on = this.state.on;
+    const seg = (sel, pick, label, aria) => ({ label, aria: aria || label, on: sel, pick, bg: sel ? c.accent : 'transparent', fg: sel ? c.accentFg : c.text, fw: sel ? 600 : 400 });
+    const row = (key, title, desc, problem, subs) => {
+      const v = on[key];
+      return {
+        title, on: v,
+        desc: problem && v ? problem : desc,
+        descColor: problem && v ? c.danger : c.muted,
+        toggle: () => this.setState({ on: { ...on, [key]: !v } }),
+        swBg: v ? c.accent : c.seg, swLine: v ? c.accent : c.line, swJc: v ? 'flex-end' : 'flex-start', knob: v ? c.accentFg : c.muted,
+        subs: v && subs ? subs : []
+      };
+    };
+    const hotkeyProblem = this.props.hotkeyConflict ?? true ? 'Ctrl+Alt+N is taken by another program.' : '';
+    return {
+      c,
+      wheel: [['mix', 'MIX', 'Game/Chat mix'], ['mic', 'MIC', 'Mic level'], ['bt', 'BT', 'Bluetooth volume'], ['off', 'OFF', 'Off']].map(([id, label, aria]) => seg(this.state.wheel === id, () => this.setState({ wheel: id }), label, aria)),
+      groups: [
+        { title: 'SOUND OUTPUT', sub: '· Windows', rows: [
+          row('autoswitch', 'Switch output when off', 'Move Windows sound to another device while the headset is off, and back.', '', [{ label: 'Play through', value: 'Speakers (Realtek)' }]),
+          row('split', 'Split game and chat', 'Calls use the chat channel, everything else the game channel.', '', [{ label: 'Game channel', value: 'BlackShark – Game' }, { label: 'Chat channel', value: 'BlackShark – Chat' }])
+        ] },
+        { title: 'NOTIFICATIONS & SHORTCUTS', sub: '', rows: [
+          row('battery', 'Low battery warning', 'Notify once at 15% battery.'),
+          row('synapse', 'Synapse warning', 'Warn when Synapse may override settings.'),
+          row('hotkeys', 'Global hotkeys', 'Ctrl+Alt+M mic mute · Ctrl+Alt+N noise control.', hotkeyProblem)
+        ] },
+        { title: 'APP', sub: '', rows: [
+          row('startup', 'Start with Windows', 'Launch the tray app when you sign in.')
+        ] }
+      ],
+      themeDesc: { auto: 'Following Windows — dark', dark: 'Dark theme', light: 'Light theme' }[this.state.look],
+      themes: [['auto', 'AUTO'], ['dark', 'DARK'], ['light', 'LIGHT']].map(([id, label]) => seg(this.state.look === id, () => this.setState({ look: id }), label))
+    };
+  }
+}
+</script>
+</body>
+</html>

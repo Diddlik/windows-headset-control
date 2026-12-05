@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>Headset panel – all states</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 1568px; box-sizing: border-box; padding: 40px; background: #0E0F11; color: #ECEDEF; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 40px; row-gap: 48px; align-items: start">
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">2 · Searching – noch nichts gelesen, alles --</h2>
+    <dc-import name="Main" connection="searching" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">3 · Disconnected – Werte gelöscht, gedimmt</h2>
+    <dc-import name="Main" connection="disconnected" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">4 · Dongle not responding + Banner</h2>
+    <dc-import name="Main" connection="dongle" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">6 · USB-Kabel – Akku lädt</h2>
+    <dc-import name="Main" connection="cable" battery="{{ 64 }}" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">8 + Akku leer · Synapse läuft, 12 %</h2>
+    <dc-import name="Main" synapse="{{ true }}" battery="{{ 12 }}" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">9a · Mikro stumm durch Headset-Schalter</h2>
+    <dc-import name="Main" mic="switch" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">11 · Light – stumm in Windows</h2>
+    <dc-import name="Main" theme="light" mic="windows" hint-size="342px,920px"></dc-import>
+  </div>
+  <div style="display: flex; flex-direction: column; gap: 10px">
+    <h2 style="margin: 0; font-size: 14px; font-weight: 600">11 · High contrast – Schalter + Windows</h2>
+    <dc-import name="Main" theme="contrast" mic="both" hint-size="342px,920px"></dc-import>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1568,"height":1960}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

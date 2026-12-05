@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Headset panel – device picker</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;cursor:pointer}
+</style>
+</helmet>
+<div style="width: 342px; box-sizing: border-box; background: {{c.bg}}; color: {{c.text}}; border: 1px solid {{c.line}}; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif">
+
+  <div style="display: flex; align-items: center; gap: 10px">
+    <a href="Settings.dc.html" aria-label="Back to settings" style="width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: {{c.seg}}; color: {{c.text}}">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
+    </a>
+    <div>
+      <h1 style="margin: 0; font-size: 15px; font-weight: 600">Play through</h1>
+      <div style="font-size: 12px; color: {{c.muted}}">While the headset is powered off</div>
+    </div>
+  </div>
+
+  <sc-if value="{{empty}}" hint-placeholder-val="{{ false }}">
+    <div style="padding: 24px 12px; border: 1px dashed {{c.line}}; border-radius: 12px; text-align: center; font-size: 13px; color: {{c.muted}}">No playback devices found</div>
+  </sc-if>
+  <sc-if value="{{hasList}}" hint-placeholder-val="{{ true }}">
+    <div role="radiogroup" aria-label="Playback device" style="background: {{c.line}}; border: 1px solid {{c.line}}; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; gap: 1px">
+      <sc-for list="{{devices}}" as="d" hint-placeholder-count="3">
+        <button role="radio" aria-checked="{{d.on}}" onClick="{{d.pick}}" style="display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; border: 0; text-align: left; background: {{c.card}}; color: {{c.text}}">
+          <span style="flex: 1; min-width: 0">
+            <span style="display: block; font-size: 14px; font-weight: {{d.fw}}">{{d.name}}</span>
+            <span style="display: block; font-size: 12px; color: {{c.muted}}">{{d.driver}}</span>
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="{{c.accent}}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity: {{d.check}}"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>
+        </button>
+      </sc-for>
+    </div>
+  </sc-if>
+
+  <p style="margin: 0; font-size: 12px; line-height: 1.45; color: {{c.muted}}">Windows sound moves here when the headset turns off, and back when it turns on.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light","contrast"],"default":"dark"},"empty":{"editor":"boolean","default":false},"$preview":{"width":342,"height":420}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { picked: 0 };
+  }
+  renderVals() {
+    const P = {
+      dark: { bg: '#16171A', card: '#1F2125', line: '#2E3137', seg: '#2A2D33', text: '#ECEDEF', muted: '#A3A7AF', accent: '#5AA9FF' },
+      light: { bg: '#F4F5F7', card: '#FFFFFF', line: '#DADDE2', seg: '#E9EBEF', text: '#16171A', muted: '#555A62', accent: '#1A64C8' },
+      contrast: { bg: '#000000', card: '#000000', line: '#FFFFFF', seg: '#000000', text: '#FFFFFF', muted: '#FFFFFF', accent: '#FFFF00' }
+    };
+    const c = P[this.props.theme ?? 'dark'] || P.dark;
+    const empty = this.props.empty ?? false;
+    const list = [['Speakers', 'Realtek(R) Audio'], ['Monitor', 'NVIDIA High Definition Audio'], ['Headphones', 'USB Audio Device']];
+    return {
+      c, empty, hasList: !empty,
+      devices: list.map(([name, driver], i) => {
+        const on = this.state.picked === i;
+        return { name, driver, on, fw: on ? 600 : 400, check: on ? 1 : 0, pick: () => this.setState({ picked: i }) };
+      })
+    };
+  }
+}
+</script>
+</body>
+</html>

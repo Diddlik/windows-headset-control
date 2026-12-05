@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Headset panel – equalizer</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button{font:inherit;cursor:pointer}
+input:disabled{cursor:default}
+</style>
+</helmet>
+<div style="width: 342px; box-sizing: border-box; background: {{c.bg}}; color: {{c.text}}; border: 1px solid {{c.line}}; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 14px; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif">
+
+  <div style="display: flex; align-items: center; gap: 10px">
+    <a href="Main.dc.html" aria-label="Back" style="width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: {{c.seg}}; color: {{c.text}}">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"></path></svg>
+    </a>
+    <h1 style="margin: 0; flex: 1; font-size: 15px; font-weight: 600">Equalizer</h1>
+    <span style="font-size: 13px; font-weight: 600">{{presetName}}</span>
+  </div>
+
+  <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+    <sc-for list="{{segs}}" as="it" hint-placeholder-count="4">
+      <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" style="height: 36px; border: 0; border-radius: 8px; font-size: 12px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+    </sc-for>
+  </div>
+
+  <sc-if value="{{ro}}" hint-placeholder-val="{{ false }}">
+    <p style="margin: 0; padding: 10px 12px; border-radius: 10px; border: 1px solid {{c.line}}; font-size: 12px; line-height: 1.4; color: {{c.muted}}">Slot 5 is active. It was set in Synapse. This app can show it but not change it. Pick a preset above to edit bands.</p>
+  </sc-if>
+
+  <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 12px 6px; display: flex; flex-direction: column; gap: 8px">
+    <div style="display: flex; justify-content: space-between; padding: 0 6px; font-size: 11px; color: {{c.muted}}; letter-spacing: 0.04em"><span>BANDS</span><span>−6 … +6 dB</span></div>
+    <div style="position: relative; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr))">
+      <svg viewBox="0 0 300 160" preserveAspectRatio="none" aria-hidden="true" style="position: absolute; left: 0; right: 0; top: 22px; width: 100%; height: 160px; pointer-events: none">
+        <line x1="0" y1="8" x2="300" y2="8" stroke="{{c.line}}"></line>
+        <line x1="0" y1="80" x2="300" y2="80" stroke="{{c.muted}}" stroke-dasharray="3 4" opacity="0.6"></line>
+        <line x1="0" y1="152" x2="300" y2="152" stroke="{{c.line}}"></line>
+        <polyline points="{{points}}" fill="none" stroke="{{c.accent}}" stroke-width="2" stroke-linejoin="round" opacity="0.55" vector-effect="non-scaling-stroke"></polyline>
+      </svg>
+      <sc-for list="{{bands}}" as="b" hint-placeholder-count="10">
+        <label style="position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 11px">
+          <span style="height: 16px; font-weight: 600; font-variant-numeric: tabular-nums">{{b.text}}</span>
+          <input type="range" min="-6" max="6" step="1" value="{{b.v}}" onChange="{{b.set}}" disabled="{{ro}}" aria-label="{{b.aria}}" style="writing-mode: vertical-lr; direction: rtl; width: 24px; height: 160px; margin: 0; accent-color: {{c.accent}}; opacity: {{roDim}}">
+          <span style="color: {{c.muted}}">{{b.f}}</span>
+        </label>
+      </sc-for>
+    </div>
+  </div>
+
+  <p style="margin: 0; font-size: 12px; line-height: 1.45; color: {{c.muted}}">Drag a band and let go to send it. The headset stores each preset itself, so your changes stay without the app. Slots 4–8 can be read here but not written.</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light","contrast"],"default":"dark"},"activeSlot":{"editor":"enum","options":["std","game","movie","music","slot5"],"default":"game"},"$preview":{"width":342,"height":560}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { preset: null, eq: { std: [0,0,0,0,0,0,0,0,0,0], game: [3,2,0,-1,-1,0,2,4,3,1], movie: [4,3,1,0,-1,0,1,2,2,1], music: [3,2,1,0,-1,-1,0,1,2,3], slot5: [2,1,0,-2,-1,1,3,4,2,0] } };
+  }
+  renderVals() {
+    const P = {
+      dark: { bg: '#16171A', card: '#1F2125', line: '#2E3137', seg: '#2A2D33', text: '#ECEDEF', muted: '#A3A7AF', accent: '#5AA9FF', accentFg: '#0B1A2B' },
+      light: { bg: '#F4F5F7', card: '#FFFFFF', line: '#DADDE2', seg: '#E9EBEF', text: '#16171A', muted: '#555A62', accent: '#1A64C8', accentFg: '#FFFFFF' },
+      contrast: { bg: '#000000', card: '#000000', line: '#FFFFFF', seg: '#000000', text: '#FFFFFF', muted: '#FFFFFF', accent: '#FFFF00', accentFg: '#000000' }
+    };
+    const c = P[this.props.theme ?? 'dark'] || P.dark;
+    const preset = this.state.preset ?? this.props.activeSlot ?? 'game';
+    const ro = preset === 'slot5';
+    const vals = this.state.eq[preset];
+    const F = ['31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+    const names = { std: 'Standard', game: 'Game', movie: 'Movie', music: 'Music', slot5: 'Slot 5' };
+    const setBand = (i, v) => {
+      const eq = { ...this.state.eq, [preset]: this.state.eq[preset].map((x, j) => (j === i ? v : x)) };
+      this.setState({ eq });
+    };
+    return {
+      c, ro, roDim: ro ? 0.5 : 1,
+      presetName: names[preset],
+      segs: [['std', 'STD'], ['game', 'GAME'], ['movie', 'MOVIE'], ['music', 'MUSIC']].map(([id, label]) => {
+        const on = preset === id;
+        return { label, on, bg: on ? c.accent : 'transparent', fg: on ? c.accentFg : c.text, fw: on ? 600 : 400, pick: () => this.setState({ preset: id }) };
+      }),
+      bands: vals.map((v, i) => ({
+        v, f: F[i],
+        text: v > 0 ? '+' + v : String(v),
+        aria: F[i] + ' Hz, ' + v + ' dB',
+        set: (e) => setBand(i, +e.target.value)
+      })),
+      points: vals.map((v, i) => (15 + i * 30) + ',' + (80 - v * 12)).join(' ')
+    };
+  }
+}
+</script>
+</body>
+</html>

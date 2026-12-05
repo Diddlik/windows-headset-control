@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Headset Tray – main window</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+button,select{font:inherit;cursor:pointer}
+button:disabled,input:disabled{cursor:default}
+</style>
+</helmet>
+<div style="width: 900px; height: 640px; box-sizing: border-box; background: {{c.bg}}; color: {{c.text}}; border: 1px solid {{c.line}}; border-radius: 8px; overflow: hidden; display: flex; flex-direction: column; font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif">
+
+  <div style="height: 32px; flex: none; display: flex; align-items: center; padding-left: 12px; font-size: 12px; color: {{c.muted}}; border-bottom: 1px solid {{c.line}}">
+    <span style="flex: 1">Headset Tray</span>
+    <button aria-label="Minimize" style="width: 46px; height: 32px; border: 0; background: transparent; color: {{c.text}}"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 5h10" stroke="currentColor"></path></svg></button>
+    <button aria-label="Close to tray" style="width: 46px; height: 32px; border: 0; background: transparent; color: {{c.text}}"><svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M0 0l10 10M10 0 0 10" stroke="currentColor"></path></svg></button>
+  </div>
+
+  <div style="flex: 1; min-height: 0; display: flex">
+    <nav aria-label="Sections" style="width: 220px; flex: none; box-sizing: border-box; padding: 16px 12px; border-right: 1px solid {{c.line}}; display: flex; flex-direction: column; gap: 14px">
+      <div style="padding: 12px; border-radius: 12px; background: {{c.card}}; border: 1px solid {{c.line}}; display: flex; flex-direction: column; gap: 8px">
+        <div style="display: flex; align-items: center; gap: 8px">
+          <span style="width: 9px; height: 9px; border-radius: 50%; background: {{dot}}"></span>
+          <h1 style="margin: 0; font-size: 14px; font-weight: 600">BlackShark V3 Pro</h1>
+        </div>
+        <div style="font-size: 11px; letter-spacing: 0.04em; color: {{c.muted}}">{{statusText}}</div>
+        <div style="display: flex; gap: 8px; font-size: 13px">
+          <span style="flex: 1; font-weight: 600; color: {{battColor}}">{{battText}}</span>
+          <span style="font-weight: 600; color: {{micColor}}">Mic {{micText}}</span>
+        </div>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 2px">
+        <sc-for list="{{nav}}" as="n" hint-placeholder-count="6">
+          <button onClick="{{n.pick}}" aria-current="{{n.cur}}" style="height: 38px; display: flex; align-items: center; padding: 0 12px; border: 0; border-radius: 8px; text-align: left; font-size: 14px; background: {{n.bg}}; color: {{c.text}}; font-weight: {{n.fw}}">{{n.label}}</button>
+        </sc-for>
+      </div>
+      <div style="margin-top: auto; font-size: 11px; line-height: 1.4; color: {{c.muted}}">All values come from the headset. -- means not read yet. Closing this window keeps the tray icon running.</div>
+    </nav>
+
+    <main style="flex: 1; min-width: 0; overflow: auto; padding: 24px 28px; display: flex; flex-direction: column; gap: 16px">
+      <div style="display: flex; align-items: center; gap: 12px">
+        <h2 style="margin: 0; flex: 1; font-size: 22px; font-weight: 600">{{title}}</h2>
+        <button onClick="{{refresh}}" style="display: flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid {{c.line}}; background: transparent; color: {{c.text}}; font-size: 13px">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.3-5.7"></path><path d="M20 4v5h-5"></path></svg>
+          Refresh
+        </button>
+      </div>
+
+      <sc-if value="{{bannerText}}" hint-placeholder-val="{{ false }}">
+        <div role="status" style="padding: 10px 14px; border-radius: 10px; background: {{c.warnBg}}; border: 1px solid {{c.warn}}; font-size: 13px">{{bannerText}}</div>
+      </sc-if>
+
+      <sc-if value="{{pg.overview}}" hint-placeholder-val="{{ true }}">
+        <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px">
+          <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+            <span style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">{{battCaption}}</span>
+            <span style="font-size: 36px; font-weight: 600; line-height: 1.1; color: {{battColor}}">{{battText}}</span>
+            <div style="height: 6px; border-radius: 3px; background: {{c.seg}}; overflow: hidden"><div style="height: 100%; width: {{battWidth}}; background: {{battColor}}"></div></div>
+          </div>
+          <button onClick="{{toggleMic}}" disabled="{{off}}" aria-pressed="{{muted}}" style="text-align: left; color: {{c.text}}; background: {{micBg}}; border: 1px solid {{micBorder}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+            <span style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">MICROPHONE</span>
+            <span style="font-size: 28px; font-weight: 600; line-height: 1.2; color: {{micColor}}">{{micText}}</span>
+            <span style="font-size: 12px; color: {{c.muted}}">{{micSub}}</span>
+          </button>
+          <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 8px">
+            <span style="font-size: 11px; font-weight: 600; letter-spacing: 0.08em; color: {{c.muted}}">CONNECTION</span>
+            <span style="font-size: 20px; font-weight: 600; line-height: 1.3">{{connShort}}</span>
+            <span style="font-size: 12px; color: {{c.muted}}">PC model · firmware read from dongle</span>
+          </div>
+        </div>
+        <div style="background: {{c.line}}; border: 1px solid {{c.line}}; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; gap: 1px">
+          <sc-for list="{{summary}}" as="r" hint-placeholder-count="4">
+            <button onClick="{{r.go}}" style="display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border: 0; background: {{c.card}}; color: {{c.text}}; text-align: left; font-size: 14px">
+              <span style="flex: 1">{{r.label}}</span>
+              <span style="font-weight: 600">{{r.value}}</span>
+              <span aria-hidden="true" style="color: {{c.muted}}">›</span>
+            </button>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{pg.sound}}" hint-placeholder-val="{{ false }}">
+        <fieldset disabled="{{off}}" style="border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; opacity: {{dim}}">
+          <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 18px">
+            <label style="display: flex; flex-direction: column; gap: 6px">
+              <span style="display: flex; justify-content: space-between; font-size: 14px"><span>Game / Chat mix <span style="color: {{c.muted}}">· balance between the two audio channels</span></span><span style="font-weight: 600">{{mixText}}</span></span>
+              <input type="range" min="0" max="20" step="1" value="{{s.mix}}" onChange="{{onMix}}" style="width: 100%; margin: 0; height: 24px; accent-color: {{c.accent}}">
+              <span style="display: flex; justify-content: space-between; font-size: 11px; color: {{c.muted}}"><span>GAME</span><span>BALANCED</span><span>CHAT</span></span>
+            </label>
+            <label style="display: flex; flex-direction: column; gap: 6px">
+              <span style="display: flex; justify-content: space-between; font-size: 14px"><span>Sidetone <span style="color: {{c.muted}}">· how much of your own voice you hear</span></span><span style="font-weight: 600">{{sideText}}</span></span>
+              <input type="range" min="0" max="15" step="1" value="{{s.side}}" onChange="{{onSide}}" style="width: 100%; margin: 0; height: 24px; accent-color: {{c.accent}}">
+              <span style="display: flex; justify-content: space-between; font-size: 11px; color: {{c.muted}}"><span>OFF</span><span>MAX</span></span>
+            </label>
+          </div>
+          <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+            <div style="display: flex; justify-content: space-between; font-size: 14px"><span>Noise control</span><span style="font-weight: 600">{{noiseText}}</span></div>
+            <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+              <sc-for list="{{noiseSegs}}" as="it" hint-placeholder-count="3">
+                <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" style="height: 36px; border: 0; border-radius: 8px; font-size: 13px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+              </sc-for>
+            </div>
+            <div style="display: flex; align-items: center; gap: 12px; opacity: {{ancDim}}">
+              <span style="font-size: 13px; width: 80px">ANC level</span>
+              <div style="width: 240px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px">
+                <sc-for list="{{ancDots}}" as="it" hint-placeholder-count="4">
+                  <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" disabled="{{ancOff}}" style="height: 32px; border: 1px solid {{c.line}}; border-radius: 8px; font-size: 13px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+                </sc-for>
+              </div>
+              <span style="font-size: 12px; color: {{c.muted}}">{{ancNote}}</span>
+            </div>
+          </div>
+        </fieldset>
+      </sc-if>
+
+      <sc-if value="{{pg.eq}}" hint-placeholder-val="{{ false }}">
+        <fieldset disabled="{{off}}" style="border: 0; margin: 0; padding: 0; min-width: 0; display: flex; flex-direction: column; gap: 16px; opacity: {{dim}}">
+          <div style="width: 420px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+            <sc-for list="{{eqSegs}}" as="it" hint-placeholder-count="4">
+              <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" style="height: 36px; border: 0; border-radius: 8px; font-size: 13px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+            </sc-for>
+          </div>
+          <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; gap: 8px">
+            <div style="display: flex; flex-direction: column; justify-content: space-between; padding: 22px 0 22px; height: 220px; font-size: 11px; color: {{c.muted}}; text-align: right"><span>+6 dB</span><span>0</span><span>−6 dB</span></div>
+            <div style="flex: 1; position: relative; display: grid; grid-template-columns: repeat(10, minmax(0, 1fr))">
+              <svg viewBox="0 0 500 220" preserveAspectRatio="none" aria-hidden="true" style="position: absolute; left: 0; top: 22px; width: 100%; height: 220px; pointer-events: none">
+                <line x1="0" y1="110" x2="500" y2="110" stroke="{{c.muted}}" stroke-dasharray="3 4" opacity="0.6"></line>
+                <polyline points="{{eqPoints}}" fill="none" stroke="{{c.accent}}" stroke-width="2" stroke-linejoin="round" opacity="0.55" vector-effect="non-scaling-stroke"></polyline>
+              </svg>
+              <sc-for list="{{bands}}" as="b" hint-placeholder-count="10">
+                <label style="position: relative; display: flex; flex-direction: column; align-items: center; gap: 6px; font-size: 12px">
+                  <span style="height: 16px; font-weight: 600">{{b.text}}</span>
+                  <input type="range" min="-6" max="6" step="1" value="{{b.v}}" onChange="{{b.set}}" aria-label="{{b.aria}}" style="writing-mode: vertical-lr; direction: rtl; width: 28px; height: 220px; margin: 0; accent-color: {{c.accent}}">
+                  <span style="color: {{c.muted}}">{{b.f}}</span>
+                </label>
+              </sc-for>
+            </div>
+          </div>
+          <p style="margin: 0; font-size: 12px; color: {{c.muted}}">Drag a band and let go to send it. Presets are stored on the headset. Slots 4–8 (set in Synapse) can be read but not written.</p>
+        </fieldset>
+      </sc-if>
+
+      <sc-if value="{{pg.routing}}" hint-placeholder-val="{{ false }}">
+        <div style="background: {{c.line}}; border: 1px solid {{c.line}}; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; gap: 1px">
+          <sc-for list="{{routing}}" as="r" hint-placeholder-count="2">
+            <div style="background: {{c.card}}; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px">
+              <div style="display: flex; align-items: center; gap: 16px">
+                <div style="flex: 1"><div style="font-size: 14px">{{r.title}}</div><div style="font-size: 12px; color: {{c.muted}}">{{r.desc}}</div></div>
+                <button onClick="{{r.toggle}}" aria-pressed="{{r.on}}" aria-label="{{r.title}}" style="flex: none; width: 46px; height: 28px; border-radius: 14px; border: 1px solid {{r.swLine}}; padding: 3px; background: {{r.swBg}}; display: flex; justify-content: {{r.swJc}}"><span style="width: 20px; height: 20px; border-radius: 50%; background: {{r.knob}}"></span></button>
+              </div>
+              <sc-for list="{{r.subs}}" as="d" hint-placeholder-count="0">
+                <label style="display: flex; align-items: center; gap: 12px; font-size: 13px; padding-left: 16px">
+                  <span style="width: 120px; color: {{c.muted}}">{{d.label}}</span>
+                  <select style="flex: 1; max-width: 320px; height: 34px; padding: 0 8px; border-radius: 8px; border: 1px solid {{c.line}}; background: {{c.seg}}; color: {{c.text}}">
+                    <option>{{d.value}}</option>
+                    <option>Speakers (Realtek(R) Audio)</option>
+                    <option>Monitor (NVIDIA High Definition Audio)</option>
+                  </select>
+                </label>
+              </sc-for>
+            </div>
+          </sc-for>
+        </div>
+      </sc-if>
+
+      <sc-if value="{{pg.headset}}" hint-placeholder-val="{{ false }}">
+        <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 16px; display: flex; flex-direction: column; gap: 10px; opacity: {{dim}}">
+          <div style="font-size: 14px">Headset wheel</div>
+          <div style="font-size: 12px; color: {{c.muted}}">What the wheel on the ear cup adjusts. Stored on the headset. PC model over the dongle only.</div>
+          <div style="width: 420px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+            <sc-for list="{{wheel}}" as="it" hint-placeholder-count="4">
+              <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" disabled="{{off}}" style="height: 36px; border: 0; border-radius: 8px; font-size: 13px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+        <p style="margin: 0; font-size: 12px; line-height: 1.5; color: {{c.muted}}">Room for headset features that are not captured yet: mic level, mic EQ, mic enhancements, low latency mode, auto power-off, dongle LED and audio prompts. Each appears here only once the app can read it from the headset.</p>
+      </sc-if>
+
+      <sc-if value="{{pg.app}}" hint-placeholder-val="{{ false }}">
+        <div style="background: {{c.line}}; border: 1px solid {{c.line}}; border-radius: 12px; overflow: hidden; display: flex; flex-direction: column; gap: 1px">
+          <sc-for list="{{appRows}}" as="r" hint-placeholder-count="4">
+            <div style="background: {{c.card}}; padding: 12px 16px; display: flex; align-items: center; gap: 16px">
+              <div style="flex: 1"><div style="font-size: 14px">{{r.title}}</div><div style="font-size: 12px; color: {{r.descColor}}">{{r.desc}}</div></div>
+              <button onClick="{{r.toggle}}" aria-pressed="{{r.on}}" aria-label="{{r.title}}" style="flex: none; width: 46px; height: 28px; border-radius: 14px; border: 1px solid {{r.swLine}}; padding: 3px; background: {{r.swBg}}; display: flex; justify-content: {{r.swJc}}"><span style="width: 20px; height: 20px; border-radius: 50%; background: {{r.knob}}"></span></button>
+            </div>
+          </sc-for>
+        </div>
+        <div style="background: {{c.card}}; border: 1px solid {{c.line}}; border-radius: 12px; padding: 14px 16px; display: flex; align-items: center; gap: 16px">
+          <div style="flex: 1"><div style="font-size: 14px">Appearance</div><div style="font-size: 12px; color: {{c.muted}}">{{themeDesc}}</div></div>
+          <div style="width: 240px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; padding: 2px; background: {{c.seg}}; border-radius: 10px">
+            <sc-for list="{{looks}}" as="it" hint-placeholder-count="3">
+              <button onClick="{{it.pick}}" aria-pressed="{{it.on}}" style="height: 32px; border: 0; border-radius: 8px; font-size: 12px; background: {{it.bg}}; color: {{it.fg}}; font-weight: {{it.fw}}">{{it.label}}</button>
+            </sc-for>
+          </div>
+        </div>
+      </sc-if>
+    </main>
+  </div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"theme":{"editor":"enum","options":["dark","light","contrast"],"default":"dark"},"connection":{"editor":"enum","options":["connected","cable","searching","disconnected","dongle"],"default":"connected"},"mic":{"editor":"enum","options":["live","windows","switch","both"],"default":"live"},"battery":{"editor":"range","min":0,"max":100,"step":1,"default":78},"page":{"editor":"enum","options":["overview","sound","eq","routing","headset","app"],"default":"overview"},"$preview":{"width":900,"height":640}}'>
+class Component extends DCLogic {
+  constructor(props) {
+    super(props);
+    this.state = { page: null, winMute: null, mix: 10, side: 4, noise: 'anc', anc: 3, eq: 'game', wheel: 'mix', look: 'auto',
+      on: { autoswitch: true, split: false, startup: true, battery: true, synapse: true, hotkeys: true },
+      bands: { std: [0,0,0,0,0,0,0,0,0,0], game: [3,2,0,-1,-1,0,2,4,3,1], movie: [4,3,1,0,-1,0,1,2,2,1], music: [3,2,1,0,-1,-1,0,1,2,3] } };
+  }
+  renderVals() {
+    const P = {
+      dark: { bg: '#16171A', card: '#1F2125', line: '#2E3137', seg: '#2A2D33', nav: '#2A2D33', text: '#ECEDEF', muted: '#A3A7AF', accent: '#5AA9FF', accentFg: '#0B1A2B', live: '#3DDC97', danger: '#FF7A7A', dangerBg: '#2E1A1C', warn: '#F5B841', warnBg: '#33290F' },
+      light: { bg: '#F4F5F7', card: '#FFFFFF', line: '#DADDE2', seg: '#E9EBEF', nav: '#E3E6EB', text: '#16171A', muted: '#555A62', accent: '#1A64C8', accentFg: '#FFFFFF', live: '#13804F', danger: '#C0362F', dangerBg: '#FCECEA', warn: '#8A5A00', warnBg: '#FFF3D9' },
+      contrast: { bg: '#000000', card: '#000000', line: '#FFFFFF', seg: '#000000', nav: '#333300', text: '#FFFFFF', muted: '#FFFFFF', accent: '#FFFF00', accentFg: '#000000', live: '#3FF23F', danger: '#FF8080', dangerBg: '#000000', warn: '#FFFF00', warnBg: '#000000' }
+    };
+    const c = P[this.props.theme ?? 'dark'] || P.dark;
+    const s = this.state;
+    const page = s.page ?? this.props.page ?? 'overview';
+    const go = (p) => () => this.setState({ page: p });
+    const conn = this.props.connection ?? 'connected';
+    const known = conn === 'connected' || conn === 'cable';
+    const micMode = this.props.mic ?? 'live';
+    const hw = micMode === 'switch' || micMode === 'both';
+    const win = s.winMute ?? (micMode === 'windows' || micMode === 'both');
+    const muted = hw || win;
+    const batt = this.props.battery ?? 78;
+    const seg = (on, pick, label) => ({ label, on, pick, bg: on ? c.accent : 'transparent', fg: on ? c.accentFg : c.text, fw: on ? 600 : 400 });
+    const sw = (key, title, desc, problem, subs) => {
+      const v = s.on[key];
+      return { title, on: v, desc: problem && v ? problem : desc, descColor: problem && v ? c.danger : c.muted,
+        toggle: () => this.setState({ on: { ...s.on, [key]: !v } }),
+        swBg: v ? c.accent : c.seg, swLine: v ? c.accent : c.line, swJc: v ? 'flex-end' : 'flex-start', knob: v ? c.accentFg : c.muted,
+        subs: v && subs ? subs : [] };
+    };
+    const names = { std: 'Standard', game: 'Game', movie: 'Movie', music: 'Music' };
+    const F = ['31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
+    const vals = s.bands[s.eq];
+    const mixText = !known ? '--' : s.mix === 10 ? 'Balanced' : s.mix < 10 ? 'Game +' + (10 - s.mix) : 'Chat +' + (s.mix - 10);
+    const sideText = !known ? '--' : s.side === 0 ? 'Off' : String(s.side);
+    const noiseText = !known ? '--' : s.noise === 'off' ? 'Off' : s.noise === 'ambient' ? 'Ambient' : 'ANC ' + s.anc;
+    let micSub = 'Click to mute in Windows';
+    if (!known) micSub = 'Not read';
+    else if (hw && win) micSub = 'Headset switch and Windows';
+    else if (hw) micSub = 'By the headset switch. Only the switch can unmute.';
+    else if (win) micSub = 'In Windows · click to unmute';
+    const titles = { overview: 'Overview', sound: 'Sound', eq: 'Equalizer', routing: 'Output routing', headset: 'Headset', app: 'App' };
+    return {
+      c, s, off: !known, dim: known ? 1 : 0.45, muted, title: titles[page],
+      pg: { overview: page === 'overview', sound: page === 'sound', eq: page === 'eq', routing: page === 'routing', headset: page === 'headset', app: page === 'app' },
+      nav: Object.keys(titles).map((k) => ({ label: titles[k], cur: page === k ? 'page' : 'false', bg: page === k ? c.nav : 'transparent', fw: page === k ? 600 : 400, pick: go(k) })),
+      statusText: { connected: 'CONNECTED · 2.4 GHZ', cable: 'CONNECTED · USB CABLE', searching: 'SEARCHING…', disconnected: 'DISCONNECTED', dongle: 'NOT RESPONDING' }[conn],
+      connShort: { connected: '2.4 GHz dongle', cable: 'USB cable', searching: 'Searching…', disconnected: 'Disconnected', dongle: 'Dongle not responding' }[conn],
+      dot: known ? c.live : conn === 'dongle' ? c.warn : conn === 'searching' ? c.accent : c.muted,
+      bannerText: conn === 'dongle' ? 'Dongle not responding. Unplug it and plug it back in.' : '',
+      battCaption: conn === 'cable' ? 'CHARGING' : 'BATTERY',
+      battText: known ? batt + '%' : '--', battWidth: known ? batt + '%' : '0%',
+      battColor: !known ? c.muted : batt <= 15 && conn !== 'cable' ? c.danger : c.text,
+      micText: known ? (muted ? 'Muted' : 'Live') : '--',
+      micColor: !known ? c.muted : muted ? c.danger : c.live,
+      micBg: known && muted ? c.dangerBg : c.card, micBorder: known && muted ? c.danger : c.line, micSub,
+      toggleMic: () => this.setState({ winMute: !win }),
+      refresh: () => this.setState({ winMute: null }),
+      summary: [
+        { label: 'Game / Chat mix', value: mixText, go: go('sound') },
+        { label: 'Sidetone', value: sideText, go: go('sound') },
+        { label: 'Noise control', value: noiseText, go: go('sound') },
+        { label: 'Equalizer', value: known ? names[s.eq] : '--', go: go('eq') }
+      ],
+      mixText, sideText, noiseText,
+      onMix: (e) => this.setState({ mix: +e.target.value }),
+      onSide: (e) => this.setState({ side: +e.target.value }),
+      noiseSegs: [['off', 'Off'], ['anc', 'ANC'], ['ambient', 'Ambient']].map(([id, l]) => seg(known && s.noise === id, () => this.setState({ noise: id }), l)),
+      ancDots: [1, 2, 3, 4].map((n) => seg(known && s.anc === n, () => this.setState({ anc: n }), String(n))),
+      ancOff: s.noise !== 'anc', ancDim: s.noise === 'anc' ? 1 : 0.5,
+      ancNote: s.noise === 'anc' ? '' : 'Kept for when ANC is on again',
+      eqSegs: [['std', 'Standard'], ['game', 'Game'], ['movie', 'Movie'], ['music', 'Music']].map(([id, l]) => seg(known && s.eq === id, () => this.setState({ eq: id }), l)),
+      bands: vals.map((v, i) => ({ v, f: F[i], text: !known ? '--' : v > 0 ? '+' + v : String(v), aria: F[i] + ' Hz, ' + v + ' dB',
+        set: (e) => this.setState({ bands: { ...s.bands, [s.eq]: vals.map((x, j) => (j === i ? +e.target.value : x)) } }) })),
+      eqPoints: vals.map((v, i) => (25 + i * 50) + ',' + (110 - v * 16)).join(' '),
+      routing: [
+        sw('autoswitch', 'Switch output when the headset is off', 'Move Windows sound to another device, and back when the headset turns on.', '', [{ label: 'Play through', value: 'Speakers (Realtek(R) Audio)' }]),
+        sw('split', 'Split game and chat', 'Calls use the chat channel, everything else the game channel.', '', [{ label: 'Game channel', value: 'BlackShark V3 Pro – Game' }, { label: 'Chat channel', value: 'BlackShark V3 Pro – Chat' }])
+      ],
+      wheel: [['mix', 'Mix'], ['mic', 'Mic'], ['bt', 'Bluetooth'], ['off', 'Off']].map(([id, l]) => seg(known && s.wheel === id, () => this.setState({ wheel: id }), l)),
+      appRows: [
+        sw('startup', 'Start with Windows', 'Launch the tray app when you sign in.'),
+        sw('battery', 'Low battery warning', 'Notify once at 15% battery.'),
+        sw('synapse', 'Synapse warning', 'Warn when Synapse may override settings.'),
+        sw('hotkeys', 'Global hotkeys', 'Ctrl+Alt+M mic mute · Ctrl+Alt+N noise control.', 'Ctrl+Alt+N is taken by another program.')
+      ],
+      themeDesc: { auto: 'Following Windows — dark', dark: 'Dark theme', light: 'Light theme' }[s.look],
+      looks: [['auto', 'AUTO'], ['dark', 'DARK'], ['light', 'LIGHT']].map(([id, l]) => seg(s.look === id, () => this.setState({ look: id }), l))
+    };
+  }
+}
+</script>
+</body>
+</html>

@@ -74,6 +74,11 @@ pub fn settings_auto_update() -> bool {
 }
 
 #[cfg(windows)]
+pub fn settings_osd() -> bool {
+    settings::osd()
+}
+
+#[cfg(windows)]
 pub fn settings_switch_output() -> bool {
     settings::switch_output_when_off()
 }
@@ -151,6 +156,11 @@ pub fn settings_game_profiles() -> bool {
 
 #[cfg(not(windows))]
 pub fn settings_auto_update() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn settings_osd() -> bool {
     false
 }
 

@@ -66,8 +66,14 @@ impl Renderer {
 
     /// Draws a panel, including the drop-shadow margin around it.
     pub fn render(&self, panel: &Panel, scale: f32) -> Result<RenderedPanel> {
+        self.render_sized(panel, theme::PANEL_W, scale)
+    }
+
+    /// Draws something narrower or wider than the panel, such as the
+    /// on-screen notice, with the same shadow margin.
+    pub fn render_sized(&self, panel: &Panel, width: f32, scale: f32) -> Result<RenderedPanel> {
         let shadow = theme::SHADOW;
-        let w = ((theme::PANEL_W + shadow * 2.0) * scale).ceil() as u32;
+        let w = ((width + shadow * 2.0) * scale).ceil() as u32;
         let h = ((panel.height + shadow * 2.0) * scale).ceil() as u32;
 
         unsafe {
@@ -99,7 +105,7 @@ impl Renderer {
                 a: 0.0,
             }));
 
-            self.draw_shadow(&rt, panel.height)?;
+            self.draw_shadow(&rt, width, panel.height)?;
             for prim in &panel.primitives {
                 self.draw(&rt, prim, shadow)?;
             }
@@ -131,7 +137,7 @@ impl Renderer {
     /// The mockups' margin is a CSS drop shadow over a page; on a desktop it has
     /// to composite over whatever is actually behind the window, which is why it
     /// is drawn into the alpha channel rather than faked with a solid colour.
-    unsafe fn draw_shadow(&self, rt: &ID2D1RenderTarget, panel_h: f32) -> Result<()> {
+    unsafe fn draw_shadow(&self, rt: &ID2D1RenderTarget, panel_w: f32, panel_h: f32) -> Result<()> {
         let s = theme::SHADOW;
         for i in 0..(s as i32) {
             let t = i as f32;
@@ -150,7 +156,7 @@ impl Renderer {
                 rect: D2D_RECT_F {
                     left: s - spread,
                     top: s - spread + 2.0,
-                    right: s + theme::PANEL_W + spread,
+                    right: s + panel_w + spread,
                     bottom: s + panel_h + spread + 2.0,
                 },
                 radiusX: theme::PANEL_RADIUS + spread,

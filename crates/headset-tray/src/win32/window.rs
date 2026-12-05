@@ -234,7 +234,7 @@ fn wire(w: &MainWindow, owner: isize) {
         post(owner, ID_EQ_BAND_BASE + band * 13 + db);
     });
     w.on_set_wheel(move |i| post(owner, at(ID_WHEEL_BASE, i, 3)));
-    w.on_toggle(move |i| post(owner, at(ID_TOGGLE_BASE, i, 5)));
+    w.on_toggle(move |i| post(owner, at(ID_TOGGLE_BASE, i, 6)));
     w.on_choose_device(move |i| post(owner, at(ID_DEVICE_BASE, i, 9)));
     w.on_use_headset(move |i| post(owner, at(ID_HEADSET_BASE, i, 9)));
     w.on_toggle_profiles(move || post(owner, ID_GAME_PROFILES));
@@ -522,6 +522,7 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
         crate::settings_show_warning(),
         crate::settings_hotkeys(),
         crate::settings_run_on_startup(),
+        crate::settings_osd(),
     ]));
     // A problem is shown only while the feature that earned it is on.
     let problem = crate::settings_output_problem();

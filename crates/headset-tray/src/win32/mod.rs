@@ -55,6 +55,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // several are `unsafe` in ways only this module's call sites can uphold.
 pub(crate) mod audio;
 pub(crate) mod dpi;
+pub(crate) mod osd;
 pub(crate) mod panel;
 pub(crate) mod place;
 pub(crate) mod update;
@@ -134,13 +135,14 @@ const ID_HEADSET_BASE: usize = 390;
 /// setting's segments (off and on, for a toggle).
 const ID_EXTRA_BASE: usize = 900;
 /// The switches the main window shows, in the order its ids count them.
-const TOGGLES: [HitTarget; 6] = [
+const TOGGLES: [HitTarget; 7] = [
     HitTarget::ToggleOutputSwitch,
     HitTarget::ToggleSplit,
     HitTarget::ToggleLowBattery,
     HitTarget::ToggleWarning,
     HitTarget::ToggleHotkeys,
     HitTarget::ToggleStartup,
+    HitTarget::ToggleOsd,
 ];
 
 const SIDETONE_MAX: u8 = 15;
@@ -672,6 +674,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     ctx.pending_noise = None;
                     ctx.pending_eq = None;
                     ctx.pending_slider = None;
+                    // Not while the panel is open: what changed is in front of
+                    // the user already.
+                    if let Some(now) = ctx.state.lock().ok().map(|s| s.device.clone()) {
+                        osd::observe(&now, crate::settings::osd() && !ctx.panel_visible);
+                    }
                     note_link_change(hwnd, ctx);
                     check_battery(ctx);
                     refresh_tray(ctx);
@@ -1960,6 +1967,20 @@ fn apply_target(ctx: &mut Ctx, target: HitTarget) {
             let _ = ctx.commands.send(Command::Refresh);
             window::set_profiles(profiles_view(ctx));
             window::open_page(ctx.nid.hWnd.0 as isize, &shown_state(ctx), 6);
+        }
+        HitTarget::ToggleOsd => {
+            let on = !crate::settings::osd();
+            if crate::settings::set_osd(on) {
+                if on {
+                    // A sample, so the user sees what was turned on.
+                    osd::show(&crate::ui::osd::Osd {
+                        title: "Screen notices".into(),
+                        value: "On".into(),
+                        level: None,
+                    });
+                }
+                refresh_views(ctx);
+            }
         }
         HitTarget::ToggleAutoUpdate => {
             let now = crate::settings::auto_update();

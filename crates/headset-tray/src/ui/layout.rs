@@ -155,6 +155,7 @@ pub enum HitTarget {
     /// Opens the game profiles file.
     EditProfiles,
     ToggleAutoUpdate,
+    ToggleOsd,
     /// "Check now", or "Install" once a newer release was found.
     UpdateAction,
 }
@@ -1699,6 +1700,14 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
         b,
         y,
         &[
+            Row {
+                title: "Show changes on screen",
+                desc: "A small notice when a setting changes on the headset.",
+                target: HitTarget::ToggleOsd,
+                on: crate::settings_osd(),
+                problem: None,
+                devices: Vec::new(),
+            },
             Row {
                 title: "Low battery warning",
                 desc: "Notify once at 15% battery.",

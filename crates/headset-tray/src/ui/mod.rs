@@ -7,6 +7,7 @@
 
 pub mod icon;
 pub mod layout;
+pub mod osd;
 pub mod theme;
 
 #[cfg(windows)]

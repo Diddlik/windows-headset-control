@@ -735,7 +735,7 @@ export component MainWindow inherits Window {
     in property <bool> update-busy;
     in property <int> wheel-active: -1;
     in property <string> wheel-meaning;
-    in property <[bool]> toggles: [false, false, false, false, false, false];
+    in property <[bool]> toggles: [false, false, false, false, false, false, false];
     in property <string> switch-problem;
     in property <string> split-problem;
     in property <[string]> slot-values: ["", "", ""];
@@ -1642,6 +1642,15 @@ export component MainWindow inherits Window {
                             on: root.toggles[5];
                             toggled => {
                                 root.toggle(5);
+                            }
+                        }
+                        Separator { }
+                        ToggleRow {
+                            title: "Show changes on screen";
+                            desc: "A small notice over every window when a setting changes on the headset.";
+                            on: root.toggles[6];
+                            toggled => {
+                                root.toggle(6);
                             }
                         }
                         Separator { }

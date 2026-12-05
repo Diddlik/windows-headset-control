@@ -504,6 +504,32 @@ fn run_render_panel() {
             Err(e) => format!("{name}: failed: {e}"),
         });
     }
+    // The on-screen notice, with and without a level bar.
+    let notices = [
+        ("osd-wheel", "Game / Chat", "Chat +4", Some((14u8, 20u8))),
+        ("osd-mic", "Microphone", "Muted", None),
+    ];
+    for (name, title, value, level) in notices {
+        if !wanted(name) {
+            continue;
+        }
+        palette_for(name);
+        let o = headset_tray::ui::osd::Osd {
+            title: title.into(),
+            value: value.into(),
+            level,
+        };
+        let panel = headset_tray::ui::osd::layout(&o, &headset_tray::ui::theme::palette());
+        let path = format!("{dir}\\{name}.png");
+        let saved = renderer
+            .render_sized(&panel, headset_tray::ui::osd::OSD_W, 1.0)
+            .map_err(|e| e.to_string())
+            .and_then(|img| renderer.save_png(&img, &path).map_err(|e| e.to_string()));
+        lines.push(match saved {
+            Ok(()) => format!("{name}: ok"),
+            Err(e) => format!("{name}: failed: {e}"),
+        });
+    }
     report("Rendered panels", &lines.join("\n"));
 }
 

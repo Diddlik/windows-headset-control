@@ -44,6 +44,7 @@ const LOW_BATTERY_VALUE: &str = "WarnLowBattery";
 const HOTKEYS_VALUE: &str = "GlobalHotkeys";
 const GAME_PROFILES_VALUE: &str = "GameProfiles";
 const AUTO_UPDATE_VALUE: &str = "CheckForUpdates";
+const OSD_VALUE: &str = "ScreenNotices";
 const LAST_UPDATE_CHECK_VALUE: &str = "LastUpdateCheck";
 
 /// Where Windows keeps the user's light-or-dark preference for applications.
@@ -289,6 +290,16 @@ pub fn auto_update() -> bool {
 
 pub fn set_auto_update(enabled: bool) -> bool {
     set_dword(APP_KEY, AUTO_UPDATE_VALUE, u32::from(enabled))
+}
+
+/// Whether a change made on the headset is shown briefly on screen. Defaults
+/// to **on**: it is small, takes no clicks and goes away by itself.
+pub fn osd() -> bool {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, OSD_VALUE) != Some(0)
+}
+
+pub fn set_osd(enabled: bool) -> bool {
+    set_dword(APP_KEY, OSD_VALUE, u32::from(enabled))
 }
 
 /// When the last update check started, in seconds since 1970; 0 for never.

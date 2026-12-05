@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Changes on screen.** When a setting changes on the headset (the wheel, the mic switch,
+  noise control, the EQ preset, the wheel function, the link), a small notice shows at the
+  bottom of the screen for a moment, over every window. It takes no clicks and no focus,
+  and stays away while the panel is open. Games in exclusive full screen hide it; in
+  borderless full screen it shows. **Show changes on screen** turns it off.
+
 ### Fixed
 
 - **The wheel's Off setting set step scaling instead.** A capture that changed one option

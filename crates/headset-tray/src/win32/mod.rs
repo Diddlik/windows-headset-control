@@ -1126,6 +1126,9 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
                 redraw_panel(ctx);
             }
         }
+        HitTarget::Wheel(v) => {
+            let _ = ctx.commands.send(Command::SetWheel(v));
+        }
         HitTarget::ToggleLowBattery => {
             let now = crate::settings::warn_low_battery();
             if crate::settings::set_warn_low_battery(!now) {

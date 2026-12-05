@@ -13,7 +13,7 @@ body:
     id: device
     attributes:
       label: Product id
-      description: "From `headsetctl list --vendor-id 0x1532`. This project supports 0x101B only."
+      description: "From `headsetctl list --vendor-id 0x1532`. This project supports 0x101B, 0x0577 and 0x0576."
       placeholder: "0x101b"
     validations:
       required: true

@@ -80,7 +80,7 @@ is refused rather than written to on the assumption that our framing applies.
   collection belonging to the headset this project actually supports, if that unrelated
   collection happens to declare a wider report.
 - `is_supported_device` / `SUPPORTED_VENDOR_ID` / `SUPPORTED_PRODUCT_IDS` positively
-  identify the one device (`0x1532` / `0x101B`) this project has been tested against.
+  identify the devices this project has been tested against (`0x1532` / `0x101B`, `0x0577`, `0x0576`).
 
 **Automatic candidate selection must always be scoped to `is_supported_device`, never to
 shape-based ranking alone.** `headsetctl probe`'s default (no `--candidate`) path applies

@@ -97,19 +97,23 @@ pub enum Param {
     GameChatBalance,
     MicMute,
     SliderFunction,
+    /// Charging: `01` while the charging cable is in, `00` otherwise. Pushed
+    /// as an event the moment the cable goes in. Established on `0x0577`.
+    Charging,
     /// Mode and ANC level together. Two payload bytes, so it is read and
     /// written through [`crate::noise`] rather than as a single value.
     NoiseCancellation,
 }
 
 impl Param {
-    pub const ALL: [Param; 7] = [
+    pub const ALL: [Param; 8] = [
         Param::LinkState,
         Param::Battery,
         Param::Sidetone,
         Param::GameChatBalance,
         Param::MicMute,
         Param::SliderFunction,
+        Param::Charging,
         Param::NoiseCancellation,
     ];
 
@@ -121,6 +125,7 @@ impl Param {
             Param::GameChatBalance => 0x5C,
             Param::MicMute => 0x55,
             Param::SliderFunction => 0x6A,
+            Param::Charging => 0x2A,
             Param::NoiseCancellation => 0x12,
         }
     }
@@ -134,6 +139,7 @@ impl Param {
             Param::GameChatBalance => "game-chat",
             Param::MicMute => "mic-mute",
             Param::SliderFunction => "slider-function",
+            Param::Charging => "charging",
             Param::NoiseCancellation => "noise-cancellation",
         }
     }
@@ -150,7 +156,7 @@ impl Param {
             Param::Sidetone => Some((0, 15)),
             Param::GameChatBalance => Some((0, 20)),
             Param::Battery => Some((0, 100)),
-            Param::MicMute => Some((0, 1)),
+            Param::MicMute | Param::Charging => Some((0, 1)),
             // Noise cancellation carries two bytes, neither of which is "the"
             // value this range would bound; `noise::ANC_LEVEL_RANGE` bounds the
             // level alone.
@@ -220,6 +226,15 @@ impl ResultCode {
 /// XOR of bytes 0..=61. Verified against every captured report.
 pub fn checksum(buf: &[u8]) -> u8 {
     buf.iter().take(OFF_CHECKSUM).fold(0u8, |acc, b| acc ^ b)
+}
+
+/// Rewrites a request for a headset reached over its cable rather than through
+/// the dongle. With no wireless hop the vendor software was observed sending
+/// `ORIGIN_DEVICE` in byte 9 for every parameter (product `0x0576`).
+pub fn direct(mut req: [u8; CONTROL_REPORT_LEN]) -> [u8; CONTROL_REPORT_LEN] {
+    req[9] = ORIGIN_DEVICE;
+    req[OFF_CHECKSUM] = checksum(&req);
+    req
 }
 
 fn origin_for(param: u8) -> u8 {
@@ -658,7 +673,7 @@ mod tests {
             .count();
         let unnamed = READ_ALLOWLIST.len() - named;
         assert_eq!(
-            unnamed, 10,
+            unnamed, 9,
             "the count of unnamed readable parameters changed; update README.md \
              and the 'Reads observed whose meaning is unknown' list in \
              docs/device-research.md to match"

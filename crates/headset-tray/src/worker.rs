@@ -12,7 +12,9 @@
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::Duration;
 
-use headset_device::{ControlSession, DeviceError, HidBackend};
+use headset_device::{
+    resolve_control_device, ControlSession, DeviceError, HidBackend, WIRED_PRODUCT_ID,
+};
 use headset_protocol::{
     encode_noise_write, encode_read, encode_write, NoiseControl, Param, ResultCode,
 };
@@ -46,6 +48,10 @@ const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(2);
 /// exchange timeout, so asking constantly buys nothing and keeps a thread busy.
 const SILENT_RETRY: Duration = Duration::from_secs(15);
 
+/// How often to look for the headset on its cable while the dongle reports it
+/// away. Plugging the cable into the PC is what drops the wireless link.
+const WIRED_LOOK: Duration = Duration::from_secs(3);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     SetSidetone(u8),
@@ -53,6 +59,9 @@ pub enum Command {
     /// Both bytes of parameter `0x12`. Never one: the device holds mode and
     /// level together, so the caller composes the whole state.
     SetNoise(NoiseControl),
+    /// Which function the headset's wheel drives; a value of
+    /// `state::WHEEL_FUNCTIONS`.
+    SetWheel(u8),
     Refresh,
     Shutdown,
 }
@@ -80,6 +89,7 @@ pub fn run<B: HidBackend, F: Fn(HeadsetState)>(
     // sooner, and a silent one should be left mostly alone.
     let mut refresh_due = Duration::ZERO;
     let mut silent_reads: u32 = 0;
+    let mut since_wired_look = Duration::ZERO;
 
     loop {
         // (Re)establish the session. A failure here is normal, not fatal: the
@@ -89,7 +99,13 @@ pub fn run<B: HidBackend, F: Fn(HeadsetState)>(
                 Ok(s) => {
                     // Take the name from the descriptor the moment the device
                     // resolves, so the header is right before any read lands.
-                    state.device_name = s.info().product.clone();
+                    // Starts clean: values read through the dongle are not the
+                    // cable's, nor the other way round.
+                    state = HeadsetState {
+                        device_name: s.info().product.clone(),
+                        product_id: Some(s.info().product_id),
+                        ..HeadsetState::default()
+                    };
                     session = Some(s);
                     since_refresh = Duration::ZERO;
                     refresh_due = Duration::ZERO; // read immediately
@@ -167,6 +183,19 @@ pub fn run<B: HidBackend, F: Fn(HeadsetState)>(
             Err(RecvTimeoutError::Timeout) => {}
         }
 
+        // The dongle says the headset is away; it may be on its cable instead.
+        if !s.is_wired() && state.connected == Some(false) {
+            since_wired_look += LISTEN_SLICE;
+            if since_wired_look >= WIRED_LOOK {
+                since_wired_look = Duration::ZERO;
+                if resolve_control_device(backend).is_ok_and(|i| i.product_id == WIRED_PRODUCT_ID) {
+                    tracing::info!("headset found on its cable; switching to it");
+                    session = None;
+                    continue;
+                }
+            }
+        }
+
         // No command pending: spend the slice listening for pushes.
         match s.listen(LISTEN_SLICE) {
             Ok(events) => {
@@ -215,9 +244,15 @@ fn read_into(
 }
 
 fn refresh_all(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), DeviceError> {
-    // Link first: if the headset is unreachable every other read returns the
-    // refusal byte, and `apply` would have to discard them all anyway.
-    read_into(s, Param::LinkState, state)?;
+    // On its cable the headset is the device itself: there is no link to ask
+    // about, and the vendor software was never seen asking.
+    if s.is_wired() {
+        state.connected = Some(true);
+    } else {
+        // Link first: if the headset is unreachable every other read returns
+        // the refusal byte, and `apply` would have to discard them all anyway.
+        read_into(s, Param::LinkState, state)?;
+    }
     if state.connected == Some(false) {
         return Ok(());
     }
@@ -227,6 +262,8 @@ fn refresh_all(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), D
         Param::GameChatBalance,
         Param::MicMute,
         Param::NoiseCancellation,
+        Param::Charging,
+        Param::SliderFunction,
     ] {
         read_into(s, p, state)?;
     }
@@ -256,6 +293,16 @@ fn apply(
             let ack = s.exchange(&req, Param::GameChatBalance.id(), true)?;
             reject_unless_ok(&ack)?;
             read_into(s, Param::GameChatBalance, state)
+        }
+        Command::SetWheel(v) => {
+            // Captured through the dongle only; never seen over the cable.
+            if s.is_wired() || !crate::state::WHEEL_FUNCTIONS.iter().any(|(w, _)| *w == v) {
+                return Ok(());
+            }
+            let req = encode_write(Param::SliderFunction.id(), v).expect("allowlisted");
+            let ack = s.exchange(&req, Param::SliderFunction.id(), true)?;
+            reject_unless_ok(&ack)?;
+            read_into(s, Param::SliderFunction, state)
         }
         Command::SetNoise(want) => {
             // No preamble was ever observed for this parameter, unlike
@@ -326,6 +373,61 @@ mod tests {
         out
     }
 
+    /// The PS fixture with its ids rewritten to the headset on its cable.
+    fn wired_fixture() -> String {
+        FIXTURE
+            .replace("\"product_id\": 4123", "\"product_id\": 1398")
+            .replace("pid_101b", "pid_0576")
+    }
+
+    #[test]
+    fn on_the_cable_there_is_no_link_to_ask_and_byte_9_is_zero() {
+        let wired = wired_fixture();
+        let mut b = FakeHidBackend::from_fixture_str(&wired).unwrap();
+        let info = resolve_control_device(&b).unwrap();
+        assert_eq!(info.product_id, WIRED_PRODUCT_ID);
+        for r in [
+            response(Param::Battery.id(), false, &[35]),
+            response(Param::Sidetone.id(), false, &[8]),
+            response(Param::GameChatBalance.id(), false, &[10]),
+            response(Param::MicMute.id(), false, &[0]),
+            response(Param::NoiseCancellation.id(), false, &[0x01, 0x04]),
+            response(Param::Charging.id(), false, &[0x01]),
+            response(Param::SliderFunction.id(), false, &[0x02]),
+        ] {
+            b.push_read(&info.id, r);
+        }
+
+        let last = run_to_completion(&b).pop().unwrap();
+        assert_eq!(last.connected, Some(true));
+        assert_eq!(last.battery, Some(35));
+        assert_eq!(last.link_type(), "USB CABLE");
+        let writes = b.writes();
+        assert!(
+            writes.iter().all(|w| w[10] != Param::LinkState.id()),
+            "no 0x20 read"
+        );
+        for w in &writes {
+            assert_eq!(w[9], 0x00, "byte 9 is 00 on the cable");
+            assert_eq!(w[62], checksum(w), "checksum recomputed after the rewrite");
+        }
+    }
+
+    #[test]
+    fn the_cable_is_preferred_over_its_dongle() {
+        let wired = wired_fixture();
+        let body = |j: &str| {
+            let start = j.find('[').unwrap() + 1;
+            j[start..j.rfind(']').unwrap()].to_string()
+        };
+        let both = format!("{{\"collections\": [{}, {}]}}", body(FIXTURE), body(&wired));
+        let b = FakeHidBackend::from_fixture_str(&both).unwrap();
+        assert_eq!(
+            resolve_control_device(&b).unwrap().product_id,
+            WIRED_PRODUCT_ID
+        );
+    }
+
     #[test]
     fn a_disconnected_headset_short_circuits_the_refresh() {
         let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
@@ -354,6 +456,8 @@ mod tests {
             response(Param::GameChatBalance.id(), false, &[10]),
             response(Param::MicMute.id(), false, &[1]),
             response(Param::NoiseCancellation.id(), false, &[0x01, 0x03]),
+            response(Param::Charging.id(), false, &[0x01]),
+            response(Param::SliderFunction.id(), false, &[0x03]),
         ] {
             b.push_read(&info.id, r);
         }
@@ -365,6 +469,8 @@ mod tests {
         assert_eq!(last.sidetone, Some(7));
         assert_eq!(last.game_chat, Some(10));
         assert_eq!(last.mic_mute_hardware, Some(true));
+        assert_eq!(last.charging, Some(true));
+        assert_eq!(last.wheel, Some(0x03));
         assert_eq!(last.effectively_muted(), Some(true));
         assert_eq!(
             last.noise,
@@ -432,6 +538,8 @@ mod tests {
             response(Param::GameChatBalance.id(), false, &[0xFF]),
             response(Param::MicMute.id(), false, &[0xFF]),
             response(Param::NoiseCancellation.id(), false, &[0xFF]),
+            response(Param::Charging.id(), false, &[0xFF]),
+            response(Param::SliderFunction.id(), false, &[0xFF]),
         ] {
             b.push_read(&info.id, r);
         }

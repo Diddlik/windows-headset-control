@@ -159,7 +159,8 @@ observed to change with it; see the Unknown bytes policy.
 | `0x19` | `0x8019` | `0x8099` | sidetone level | 0–15 | Slider moved end to end; values clamped at `0x00` and `0x0F` while still turning |
 | `0x5C` | `0x805C` | `0x80DC` | game/chat balance | 0–20 | Same clamping evidence at `0x00` and `0x14`; centre `0x0A`. `0x00` is full **game**, `0x14` full **chat** — established by listening, not by the captures, which carry no direction |
 | `0x55` | `0x8055` | — | mic mute (hardware switch) | 0/1 | Events on the headset's physical mute; no write ever observed, and the vendor UI exposes no mute control |
-| `0x6A` | `0x806A` | `0x80EA` | onboard slider function | ≥3 states | Toggling which parameter the wheel drives changed this value; the wheel then reported through a different parameter |
+| `0x6A` | `0x806A` | `0x80EA` | onboard slider function | ≥3 states; values named on `0x0577` only, see below | Toggling which parameter the wheel drives changed this value; the wheel then reported through a different parameter |
+| `0x2A` | `0x802A` | — | charging (cable in) | 0/1, on `0x0577` | See "The PC variant" below. Named on `0x0577` only |
 | `0x12` | `0x8012` | `0x8092` | noise control (mode + ANC level) | 2 bytes; see below | Three capture sessions isolating noise cancellation off/on, mode switching, and level 4→3→2→1→4 |
 
 Writes observed but not otherwise identified: `0x9E` (written `01` during startup).
@@ -168,7 +169,7 @@ directions of a mute transition, and is not written before any other parameter �
 recorded as sidetone-adjacent, not as a general preamble.
 
 Reads observed whose meaning is **unknown**, and which are deliberately unnamed:
-`0x15` (indexed 0–8, 11 bytes), `0x16`, `0x17` (10 bytes), `0x2A`,
+`0x15` (indexed 0–8, 11 bytes), `0x16`, `0x17` (10 bytes),
 `0x2C`, `0x5D`, `0x5F`, `0x60` (indexed 0–8, 6 bytes), `0x65` (indexed, 2 bytes),
 `0x66`. The indexed shape of `0x15`/`0x60` is consistent with a nine-entry table, but
 no interpretation of their payload bytes is recorded, and none may be assumed.
@@ -246,6 +247,70 @@ Two consequences for any caller:
 
 The raw `param get` path deliberately does **not** apply this interpretation: an
 unidentified parameter could legitimately hold `0xFF`, and this project does not guess.
+
+### The PC variant: `0x0577` and `0x0576` (2026-12-05, first-party)
+
+The PC variant of the headset was captured with USBPcap against our own hardware, the
+vendor software driving it, filtered to the headset's own USB address. Its dongle reports
+PID `0x0577`; the headset itself, cabled to the PC, reports `0x0576`.
+
+**Same protocol as `0x101B`.** Four capture sessions, 760+ control frames, every
+checksum valid. The dongle exposes the same four collections (control on usage page
+`0xFF14`, report ID `0x02`, 64 bytes, interface 5), writes arrive by the same
+`SET_REPORT`, and the connect handshake reads exactly the same parameters. Writes
+observed, each acknowledged `00`:
+
+```text
+sidetone    0x98 = 01 then 0x99 = 00, 0f, 08      (the same preamble as 0x101B)
+game/chat   0xDC = 00, 14, 0a
+noise       0x92 = 01 04, 00 04, 01 04, 01 03, 01 02, 01 01, 50 01, 01 01
+wheel       0xEA = 03, 02, 01, 2f, 02
+```
+
+The wheel, while driving game/chat, pushed `0x5C` events stepping `0x0b`→`0x14` and
+back to `0x00`, clamping at both ends: the same 0–20 range.
+
+**`0x6A` values on `0x0577`.** The user selected, in order: Bluetooth volume, step
+scaling, mic monitoring, off. Five writes came out for four selections, so only what
+lines up unambiguously is named:
+
+| value | function | evidence |
+| --- | --- | --- |
+| `0x00` | game/chat balance | read in every earlier session, while the wheel pushed `0x5C` |
+| `0x01` | mic monitoring | third selection |
+| `0x02` | off | last selection, and read back after reconnecting |
+| `0x03` | Bluetooth volume | first selection |
+
+`0x2F` stays unnamed. The tray offers only the four above, and only on the PC variant.
+
+**`0x2A` is charging.** Plugging the cable in pushed a `0x2A = 01` event through the
+dongle; read through the headset it returned `00` before the cable went in and after it
+came out, `01` while it was in, and `ff` with the headset off. Read with byte 9 = `00`
+(dongle-addressed), the dongle answers four bytes instead (`ff 00 00 2a` was seen);
+those are not this and are not interpreted. The level did not move in the 20 seconds
+the cable was in, so nothing is claimed about the battery reading while charging.
+
+**On the cable the headset is its own device.** Cabled to the PC, the headset drops the
+wireless link (the dongle reports `0x20 = 00 00`) and enumerates as `0x0576`, with HID
+on interface 5. The vendor software spoke to it with the same frames, except that
+byte 9 is `00` for every parameter (there is no wireless hop to address), and it never
+read `0x20`. `0x00` returned the headset's serial number, which is recorded nowhere.
+
+A fifth session drove the cabled headset. Writes observed, each acknowledged `00`, all
+with byte 9 = `00`:
+
+```text
+sidetone    0x98 = 01 then 0x99 = 0f, 00, 08      (the same preamble)
+game/chat   0xDC = 00, 14, 00, 0a
+noise       0x92 = 00 01, 01 01, 50 01, 01 01, 01 02, 01 03, 01 04
+```
+
+No `0x6A` write was seen over the cable, so the tray offers the wheel setting only
+through the dongle. While charging on the cable the headset pushed a battery event
+(`0x21` = `0x23`, up from `0x22`). The vendor software also wrote `0x61`, `0x15`,
+`0x60` and `0x6B` tables over the cable; none of them is allowlisted or interpreted.
+Writes sent to the dongle while the headset was on its cable were refused with `ff`,
+which is why the tray prefers the cable whenever it is present.
 
 ### What is out of scope of this protocol
 
@@ -418,8 +483,9 @@ Baseline above:
 
 **Refuted on our hardware:**
 
-- PID `0x0577` — **refuted**. Our device reports `0x101B`. The public prior art's PID
-  hypothesis simply does not hold for this product.
+- PID `0x0577` — **refuted for the PS variant**. That device reports `0x101B`. The PC
+  variant does report `0x0577`, and was later captured on its own terms (see "The PC
+  variant" above); nothing from the prior art was used for it.
 
 **What the corroboration does, and does not, license us to conclude.**
 

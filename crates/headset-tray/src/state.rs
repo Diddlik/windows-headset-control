@@ -15,6 +15,16 @@ const REFUSED: u8 = 0xFF;
 /// missing. Deliberately generic rather than a guessed model number.
 const FALLBACK_NAME: &str = "Headset";
 
+/// The PC variant's dongle. The only product on which the meanings of the
+/// charging parameter and of the wheel-function values were captured.
+pub const PC_DONGLE: u16 = 0x0577;
+
+/// Wheel functions as `(value of 0x6A, label)`, as captured on [`PC_DONGLE`].
+/// `0x2F` was also written by the vendor software and is left out: which
+/// option produced it was not established.
+pub const WHEEL_FUNCTIONS: [(u8, &str); 4] =
+    [(0x00, "MIX"), (0x01, "MIC"), (0x03, "BT"), (0x02, "OFF")];
+
 /// At or below this the tray warns once.
 pub const LOW_BATTERY: u8 = 15;
 /// The warning re-arms only once the battery climbs back to this, so a reading
@@ -70,6 +80,12 @@ pub struct HeadsetState {
     pub mic_mute_hardware: Option<bool>,
     /// The Windows capture endpoint's mute, which is a separate state.
     pub mic_mute_os: Option<bool>,
+    /// The dongle's USB product id, from the descriptor.
+    pub product_id: Option<u16>,
+    /// Whether the charging cable is in.
+    pub charging: Option<bool>,
+    /// What the headset's wheel drives: a value of [`WHEEL_FUNCTIONS`].
+    pub wheel: Option<u8>,
     /// Set when the control channel opened but the dongle answered nothing.
     ///
     /// Distinct from `connected: None`, which says only that the link state has
@@ -107,6 +123,29 @@ impl HeadsetState {
         self.noise = from.noise;
         self.mic_mute_hardware = from.mic_mute_hardware;
         self.dongle_silent = from.dongle_silent;
+        self.product_id = from.product_id;
+        self.charging = from.charging;
+        self.wheel = from.wheel;
+    }
+
+    /// How the headset is reached, for the panel's status line. "2.4 GHZ" is
+    /// a stated assumption about the dongle, not a reading: nothing in the
+    /// protocol reports the wireless link type.
+    pub fn link_type(&self) -> &'static str {
+        if self.product_id == Some(headset_device::WIRED_PRODUCT_ID) {
+            "USB CABLE"
+        } else {
+            "2.4 GHZ"
+        }
+    }
+
+    /// Whether the charging and wheel values have an established meaning on
+    /// this device. Read on others, but not shown.
+    pub fn pc_variant(&self) -> bool {
+        matches!(
+            self.product_id,
+            Some(PC_DONGLE | headset_device::WIRED_PRODUCT_ID)
+        )
     }
 
     /// This state as the panel should draw it while a noise write is in flight.
@@ -166,12 +205,24 @@ impl HeadsetState {
                     self.game_chat = None;
                     self.noise = None;
                     self.mic_mute_hardware = None;
+                    self.charging = None;
+                    self.wheel = None;
                 }
             }
             id if id == Param::Battery.id() => self.battery = value,
             id if id == Param::Sidetone.id() => self.sidetone = value,
             id if id == Param::GameChatBalance.id() => self.game_chat = value,
             id if id == Param::MicMute.id() => self.mic_mute_hardware = value.map(|v| v != 0),
+            // One byte only: the dongle answers a dongle-addressed read of
+            // the same id with four bytes that mean something else.
+            id if id == Param::Charging.id() => {
+                self.charging = match frame.payload.as_slice() {
+                    [0] => Some(false),
+                    [1] => Some(true),
+                    _ => None,
+                }
+            }
+            id if id == Param::SliderFunction.id() => self.wheel = value,
             // Both bytes or nothing: a refusal is one byte and decodes to
             // `None`, which is the same "unknown" every other field uses.
             id if id == Param::NoiseCancellation.id() => {
@@ -187,6 +238,9 @@ impl HeadsetState {
     /// `NOTIFYICONDATAW::szTip`.
     pub fn tooltip(&self) -> String {
         let mut s = String::from("BlackShark V3 Pro");
+        if self.product_id == Some(headset_device::WIRED_PRODUCT_ID) {
+            s.push_str(" (USB cable)");
+        }
         if self.dongle_silent {
             s.push_str(" - dongle not responding; unplug it and plug it back in");
             return s;
@@ -195,6 +249,9 @@ impl HeadsetState {
             (Some(false), _) => s.push_str(" - off"),
             (_, Some(b)) => s.push_str(&format!(" - battery {b}%")),
             (_, None) => s.push_str(" - battery unknown"),
+        }
+        if self.charging == Some(true) && self.pc_variant() {
+            s.push_str(" - charging");
         }
         if self.effectively_muted() == Some(true) {
             s.push_str(" - mic muted");
@@ -218,6 +275,38 @@ mod tests {
             role: Role::Response,
             payload: payload.to_vec(),
         }
+    }
+
+    #[test]
+    fn charging_is_one_byte_and_cleared_with_the_link() {
+        let mut s = HeadsetState::default();
+        s.apply(&frame(Param::Charging.id(), &[0x01]));
+        assert_eq!(s.charging, Some(true));
+        s.apply(&frame(Param::Charging.id(), &[0x00]));
+        assert_eq!(s.charging, Some(false));
+        s.apply(&frame(Param::Charging.id(), &[0xFF, 0x00, 0x00, 0x2A]));
+        assert_eq!(
+            s.charging, None,
+            "the dongle's own four-byte answer is not this"
+        );
+        s.apply(&frame(Param::Charging.id(), &[0x01]));
+        s.apply(&frame(Param::SliderFunction.id(), &[0x03]));
+        s.apply(&frame(Param::LinkState.id(), &[0x00, 0x00]));
+        assert_eq!((s.charging, s.wheel), (None, None));
+    }
+
+    #[test]
+    fn charging_shows_only_where_its_meaning_was_captured() {
+        let mut s = HeadsetState {
+            connected: Some(true),
+            battery: Some(40),
+            charging: Some(true),
+            product_id: Some(0x101B),
+            ..Default::default()
+        };
+        assert!(!s.tooltip().contains("charging"));
+        s.product_id = Some(PC_DONGLE);
+        assert!(s.tooltip().contains("charging"));
     }
 
     #[test]

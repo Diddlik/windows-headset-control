@@ -3,11 +3,16 @@ use crate::model::CollectionInfo;
 /// Devices this project has been tested against. Candidate selection is scoped
 /// to these: shape-based ranking alone will happily pick an unrelated vendor's
 /// HID collection, so positive device identification comes first. `0x101B` is
-/// the only product this project has actually been tested against; do not add
-/// `0x0577` or any other id here — `docs/device-research.md` explicitly
-/// refutes that PID for this hardware.
+/// the PlayStation variant's dongle and `0x0577` the PC variant's; both were
+/// captured, as was [`WIRED_PRODUCT_ID`], the PC variant's headset cabled to
+/// the PC. `docs/device-research.md` records the evidence. Add an id here only
+/// with capture evidence of its own.
 pub const SUPPORTED_VENDOR_ID: u16 = 0x1532;
-pub const SUPPORTED_PRODUCT_IDS: &[u16] = &[0x101B];
+pub const SUPPORTED_PRODUCT_IDS: &[u16] = &[0x101B, 0x0577, WIRED_PRODUCT_ID];
+
+/// The headset itself, on its USB cable. Its dongle reports the wireless link
+/// down while the cable is in, so this is preferred whenever it is present.
+pub const WIRED_PRODUCT_ID: u16 = 0x0576;
 
 /// True when `c` belongs to a device this project has been tested against.
 pub fn is_supported_device(c: &CollectionInfo) -> bool {
@@ -245,7 +250,7 @@ mod tests {
     #[test]
     fn unsupported_product_is_not_recognized() {
         let mut c = all_first();
-        c.product_id = 0x0577;
+        c.product_id = 0x0578;
         assert!(!is_supported_device(&c));
     }
 

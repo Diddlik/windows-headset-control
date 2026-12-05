@@ -4,6 +4,23 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.6] - 2026-12-05
+
+### Added
+
+- **The PC variant of the BlackShark V3 Pro**, through its dongle (`0x0577`) and with
+  the headset on its USB cable (`0x0576`). Captured on its own terms; it speaks the same
+  protocol as the PS variant, except that over the cable byte 9 is `00` for every
+  parameter and there is no link state to read.
+- **The cable is used whenever it is present.** Plugging it into the PC drops the
+  wireless link; the tray notices within a few seconds, switches, and goes back to the
+  dongle when the cable comes out.
+- **The panel says how the headset is connected**: `2.4 GHZ` or `USB CABLE`.
+- **Charging** (`0x2A`, PC variant): the battery caption reads `CHARGING` while the cable
+  is in.
+- **Headset wheel** (`0x6A`, PC variant, dongle only): choose what the wheel adjusts.
+  Only the four values that lined up unambiguously with a choice are offered.
+
 ## [0.2.0-alpha.5] - 2026-12-05
 
 ### Added

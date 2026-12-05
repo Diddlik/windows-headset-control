@@ -56,10 +56,22 @@ pub fn resolve_control_device(backend: &dyn HidBackend) -> Result<CollectionInfo
             check_shape(c)?;
             Ok(c.clone())
         }
-        // Two dongles is a real configuration, not a bug. Refuse rather than
-        // pick one, because picking silently would write to whichever happened
-        // to enumerate first.
-        n => Err(DeviceError::AmbiguousDevice(n)),
+        // A cabled headset next to its own dongle is the normal charging
+        // setup: the dongle then reports the link down, so the cable wins.
+        // Anything else -- two dongles, say -- is refused rather than picked,
+        // because picking silently would write to whichever enumerated first.
+        n => match matches
+            .iter()
+            .filter(|c| c.product_id == crate::select::WIRED_PRODUCT_ID)
+            .collect::<Vec<_>>()
+            .as_slice()
+        {
+            [c] => {
+                check_shape(c)?;
+                Ok((**c).clone())
+            }
+            _ => Err(DeviceError::AmbiguousDevice(n)),
+        },
     }
 }
 
@@ -130,6 +142,13 @@ impl ControlSession {
         &self.info
     }
 
+    /// Whether this is the headset on its cable rather than a dongle. Requests
+    /// are rewritten for it in [`Self::exchange`], so callers build them the
+    /// same way for both.
+    pub fn is_wired(&self) -> bool {
+        self.info.product_id == crate::select::WIRED_PRODUCT_ID
+    }
+
     /// Events collected while waiting for responses. Draining hands ownership to
     /// the caller so a long-lived session does not accumulate them forever.
     pub fn drain_events(&mut self) -> Vec<ParamFrame> {
@@ -148,7 +167,12 @@ impl ControlSession {
         is_write: bool,
     ) -> Result<ParamFrame, DeviceError> {
         self.pace();
-        self.transport.write_report(request)?;
+        if self.is_wired() {
+            self.transport
+                .write_report(&headset_protocol::direct(*request))?;
+        } else {
+            self.transport.write_report(request)?;
+        }
         self.last_request = Some(Instant::now());
 
         let deadline = Instant::now() + self.exchange_timeout;

@@ -15,15 +15,16 @@ of memory and starts with Windows if you let it.
 
 ## Will it work with my headset?
 
-**One model, and only one:**
+**The BlackShark V3 Pro, and only that:**
 
-| | |
-| --- | --- |
-| Product | Razer BlackShark V3 Pro (wireless, via its USB dongle) |
-| USB vendor id | `0x1532` |
-| USB product id | `0x101B` |
+| Variant | Connection | USB product id |
+| --- | --- | --- |
+| PlayStation (PS) | USB dongle | `0x101B` |
+| PC | USB dongle | `0x0577` |
+| PC | headset on its USB cable | `0x0576` |
 
-Other products **are not supported**, including other BlackShark models. This talks to the
+All USB vendor id `0x1532`. Other products **are not supported**, including other
+BlackShark models. This talks to the
 headset in a language worked out by watching it, not from documentation, so a different
 product id is a different device until somebody does that work again.
 
@@ -54,6 +55,14 @@ mixes the two audio channels the headset presents. The button switches which one
 drives; drag it and let go, and the change is sent once.
 
 **Noise control** is off, ANC, or ambient.
+
+The header says how the headset is reached: `2.4 GHZ` through the dongle, `USB CABLE`
+when it is plugged into the PC. Plugging the cable in drops the wireless link, so the
+tray switches to the cable by itself and back to the dongle when you unplug it. On the
+PC variant the battery reads `CHARGING` while the cable is in, and settings offer
+**Headset wheel**: what the wheel on the headset adjusts (mix, mic monitoring, Bluetooth
+volume, or off). That setting is only offered through the dongle, the one path where it
+was observed.
 
 <img src="docs/images/panel-noise.png" alt="Ambient mode selected, with the ANC level retained" width="342">
 
@@ -180,7 +189,7 @@ what was sent, what came back, under what conditions.
 
 **The project can only send identifiers it has actually seen on the wire.** They live in
 allowlists in `headset-protocol`, which cannot encode anything else — so a guessed or
-brute-forced command has no path to your device from anywhere in the codebase. Ten observed
+brute-forced command has no path to your device from anywhere in the codebase. Nine observed
 parameters whose meaning was never established stay deliberately unnamed rather than being
 given plausible-sounding labels.
 

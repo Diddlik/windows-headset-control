@@ -246,6 +246,9 @@ fn run_render_panel() {
         mic_mute_os: Some(false),
         warn_vendor_software: true,
         dongle_silent: false,
+        product_id: Some(headset_tray::state::PC_DONGLE),
+        charging: Some(false),
+        wheel: Some(0x00),
     };
 
     let mut cases: Vec<(&str, HeadsetState, View, SliderParam)> = Vec::new();
@@ -298,6 +301,9 @@ fn run_render_panel() {
         noise: None,
         mic_mute_hardware: None,
         mic_mute_os: None,
+        product_id: base.product_id,
+        charging: None,
+        wheel: None,
         warn_vendor_software: false,
         dongle_silent: true,
     };
@@ -307,6 +313,11 @@ fn run_render_panel() {
         View::Main,
         SliderParam::GameChat,
     ));
+
+    let mut wired = base.clone();
+    wired.product_id = Some(headset_device::WIRED_PRODUCT_ID);
+    wired.charging = Some(true);
+    cases.push(("wired-charging", wired, View::Main, SliderParam::GameChat));
 
     cases.push((
         "settings",

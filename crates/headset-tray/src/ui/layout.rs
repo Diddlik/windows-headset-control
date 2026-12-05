@@ -137,6 +137,8 @@ pub enum HitTarget {
     AppearanceSystem,
     AppearanceDark,
     AppearanceLight,
+    /// One segment of the wheel-function row: the value of `0x6A` it selects.
+    Wheel(u8),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -497,7 +499,7 @@ fn header(b: &mut Builder, state: &HeadsetState, view: View, y: &mut f32) {
         "NOT RESPONDING".to_string()
     } else {
         match state.connected {
-            Some(true) => format!("CONNECTED · {LINK_TYPE_LABEL}"),
+            Some(true) => format!("CONNECTED · {}", state.link_type()),
             Some(false) => "DISCONNECTED".to_string(),
             None => "SEARCHING".to_string(),
         }
@@ -577,9 +579,10 @@ fn main_body(
         b.tint(text_primary()),
         Align::Left,
     );
+    let charging = state.charging == Some(true) && state.pc_variant();
     b.caption(
         Rect::new(card.x + 53.0, bat_y + 16.0, 120.0, 14.0),
-        "BATTERY",
+        if charging { "CHARGING" } else { "BATTERY" },
         b.tint(text_secondary()),
         Align::Left,
     );
@@ -1018,7 +1021,7 @@ fn noise_section(
     *y = label_y + 18.0 + GAP;
 }
 
-fn settings_body(b: &mut Builder, _state: &HeadsetState, y: &mut f32) {
+fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
     b.caption(
         Rect::new(MARGIN, *y, CONTENT_W, 14.0),
         "SETTINGS",
@@ -1104,6 +1107,47 @@ fn settings_body(b: &mut Builder, _state: &HeadsetState, y: &mut f32) {
     if split_on {
         device_row(b, y, Slot::Game);
         device_row(b, y, Slot::Chat);
+    }
+
+    // ---- wheel function ----------------------------------------------------
+    // Only through the dongle the values were captured on, and only while the
+    // headset says which one it holds: a segment lit on a guess would be a
+    // lie. No wheel write was seen over the cable.
+    if state.product_id == Some(crate::state::PC_DONGLE) {
+        if let Some(current) = state.wheel {
+            let card = Rect::new(MARGIN, *y, CONTENT_W, 78.0);
+            b.card(card, bg_card(), border_card());
+            b.text(
+                Rect::new(card.x + 16.0, card.y + 10.0, card.w - 32.0, 20.0),
+                "Headset wheel",
+                FS_BODY,
+                W_SEMIBOLD,
+                text_primary(),
+                Align::Left,
+            );
+            b.text(
+                Rect::new(card.x + 16.0, card.y + 28.0, card.w - 32.0, 18.0),
+                "Mix, mic monitoring, Bluetooth volume, or off.",
+                FS_DESCRIPTION,
+                W_REGULAR,
+                text_secondary(),
+                Align::Left,
+            );
+            let segs: Vec<(&str, HitTarget)> = crate::state::WHEEL_FUNCTIONS
+                .iter()
+                .map(|(v, label)| (*label, HitTarget::Wheel(*v)))
+                .collect();
+            let active = crate::state::WHEEL_FUNCTIONS
+                .iter()
+                .position(|(v, _)| *v == current);
+            segmented(
+                b,
+                Rect::new(card.x + 12.0, card.y + 46.0, card.w - 24.0, 26.0),
+                &segs,
+                active,
+            );
+            *y = card.bottom() + 12.0;
+        }
     }
 
     // ---- appearance --------------------------------------------------------
@@ -1644,6 +1688,9 @@ mod tests {
             mic_mute_os: Some(false),
             warn_vendor_software: true,
             dongle_silent: false,
+            product_id: Some(0x101B),
+            charging: None,
+            wheel: None,
         }
     }
 

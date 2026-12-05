@@ -370,11 +370,6 @@ pub const W_REGULAR: u32 = 400;
 pub const W_SEMIBOLD: u32 = 600;
 pub const W_BOLD: u32 = 700;
 
-/// Not measured. Nothing in the vendor protocol reports the wireless link type,
-/// so this is a stated assumption rather than a reading. See
-/// `docs/device-research.md`.
-pub const LINK_TYPE_LABEL: &str = "2.4 GHZ";
-
 #[cfg(test)]
 mod tests {
     use super::*;

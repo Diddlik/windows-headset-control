@@ -16,7 +16,7 @@ pub use fake::FakeHidBackend;
 pub use model::{CollectionInfo, DeviceId, OpenMode, ReportItem, ReportKind};
 pub use select::{
     has_unambiguous_winner, is_supported_device, rank_candidates, stable_sort_collections,
-    Candidate, SUPPORTED_PRODUCT_IDS, SUPPORTED_VENDOR_ID,
+    Candidate, SUPPORTED_PRODUCT_IDS, SUPPORTED_VENDOR_ID, WIRED_PRODUCT_ID,
 };
 pub use session::{
     resolve_control_device, ControlSession, DEFAULT_EXCHANGE_TIMEOUT, MIN_REQUEST_INTERVAL,

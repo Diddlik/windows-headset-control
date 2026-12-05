@@ -58,6 +58,7 @@ pub(crate) mod place;
 pub mod window;
 
 use crate::state::HeadsetState;
+use crate::state::WHEEL_FUNCTIONS;
 use crate::ui::{self, HitTarget, SliderParam, View};
 use crate::worker::Command;
 use headset_protocol::{EqTable, NoiseControl, NoiseMode};
@@ -97,6 +98,27 @@ const ID_GAMECHAT_BASE: usize = 200;
 const ID_NOISE_BASE: usize = 300;
 /// ANC level, plus the level (1 to 4).
 const ID_ANC_BASE: usize = 310;
+/// EQ preset, plus the slot (0 to 3).
+const ID_EQ_PRESET_BASE: usize = 320;
+/// Wheel function, plus its index in `WHEEL_FUNCTIONS`.
+const ID_WHEEL_BASE: usize = 330;
+/// A settings switch, plus its index in `TOGGLES`.
+const ID_TOGGLE_BASE: usize = 340;
+/// Appearance: auto, dark, light.
+const ID_APPEARANCE_BASE: usize = 350;
+/// EQ band: plus `band * 13 + (dB + 6)`.
+const ID_EQ_BAND_BASE: usize = 400;
+/// Output choice: plus `slot * 100 + index` in the window's device list.
+const ID_OUTPUT_BASE: usize = 600;
+/// The switches the main window shows, in the order its ids count them.
+const TOGGLES: [HitTarget; 6] = [
+    HitTarget::ToggleOutputSwitch,
+    HitTarget::ToggleSplit,
+    HitTarget::ToggleLowBattery,
+    HitTarget::ToggleWarning,
+    HitTarget::ToggleHotkeys,
+    HitTarget::ToggleStartup,
+];
 
 const SIDETONE_MAX: u8 = 15;
 const GAMECHAT_MAX: u8 = 20;
@@ -1118,16 +1140,6 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
             };
             redraw_panel(ctx);
         }
-        HitTarget::Refresh => {
-            let _ = ctx.commands.send(Command::Refresh);
-            // Refresh means "re-read everything", including whether Synapse is
-            // still running. Only the device half comes back from the worker.
-            if let Ok(mut s) = ctx.state.lock() {
-                s.warn_vendor_software = crate::warn_vendor_software();
-            }
-            redraw_panel(ctx);
-        }
-        HitTarget::MutePill => toggle_os_mute(ctx),
         HitTarget::Slider(param) => {
             if let Some(g) = ctx.tracks.iter().find(|g| g.param == param) {
                 ctx.drag = Some((param, g.value_at(lx)));
@@ -1138,103 +1150,12 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
             ctx.view = View::Equalizer;
             redraw_panel(ctx);
         }
-        HitTarget::NoiseOff => set_noise_mode(ctx, NoiseMode::Off),
-        HitTarget::NoiseAnc => set_noise_mode(ctx, NoiseMode::Anc),
-        HitTarget::NoiseAmbient => set_noise_mode(ctx, NoiseMode::Ambient),
-        HitTarget::AncLevel(level) => send_noise(ctx, |n| NoiseControl {
-            anc_level: level,
-            ..n
-        }),
-        HitTarget::AppearanceSystem => set_appearance(ctx, crate::ui::theme::Appearance::System),
-        HitTarget::AppearanceDark => set_appearance(ctx, crate::ui::theme::Appearance::Dark),
-        HitTarget::AppearanceLight => set_appearance(ctx, crate::ui::theme::Appearance::Light),
-        HitTarget::ToggleStartup => {
-            let target_exe = crate::install::installed_exe()
-                .filter(|p| p.exists())
-                .or_else(|| std::env::current_exe().ok());
-            if let Some(exe) = target_exe {
-                let now = crate::settings::run_on_startup();
-                let _ = crate::settings::set_run_on_startup(!now, &exe);
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::ToggleWarning => {
-            let now = crate::settings::show_synapse_warning();
-            if crate::settings::set_show_synapse_warning(!now) {
-                if let Ok(mut s) = ctx.state.lock() {
-                    s.warn_vendor_software = crate::warn_vendor_software();
-                }
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::Wheel(v) => {
-            let _ = ctx.commands.send(Command::SetWheel(v));
-        }
-        HitTarget::EqPreset(slot) => {
-            let _ = ctx.commands.send(Command::SelectEq(slot));
-        }
         HitTarget::EqBands => {
             let current = ctx.state.lock().ok().and_then(|s| s.eq);
             if let (Some(g), Some(mut t)) = (ctx.eq_graph, current) {
                 let band = g.band_at(lx);
                 t.bands[band] = g.db_at(ly);
                 ctx.eq_drag = Some((band, t));
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::ToggleLowBattery => {
-            let now = crate::settings::warn_low_battery();
-            if crate::settings::set_warn_low_battery(!now) {
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::ToggleHotkeys => {
-            let now = crate::settings::hotkeys();
-            if crate::settings::set_hotkeys(!now) {
-                set_hotkeys(ctx, !now);
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::ToggleOutputSwitch => {
-            let now = crate::settings::switch_output_when_off();
-            if crate::settings::set_switch_output_when_off(!now) {
-                if now {
-                    // Turning it off cancels any move still owed. The sound is
-                    // left where it is — the user may well be listening to it —
-                    // but a switched-off feature must not act on a later
-                    // power-on. The complaint goes with it: a feature that is
-                    // off has nothing to report.
-                    let _ = crate::settings::set_restore_output(None);
-                    let _ = crate::settings::set_output_problem(None);
-                } else {
-                    // Turning it on acts on the state the headset is in now.
-                    // Waiting for the next transition would mean switching it
-                    // on with the headset already off and watching nothing
-                    // happen, which reads as a setting that does not work.
-                    //
-                    // The old complaint goes first: it was about a setting the
-                    // user has just changed, so it has to be re-earned rather
-                    // than left standing over a fresh attempt.
-                    let _ = crate::settings::set_output_problem(None);
-                    reconcile_output(ctx);
-                }
-                redraw_panel(ctx);
-            }
-        }
-        HitTarget::ToggleSplit => {
-            let now = crate::settings::split_game_and_chat();
-            if crate::settings::set_split_game_and_chat(!now) {
-                // The complaint goes either way: turning the split off retires
-                // a message about a feature that is no longer running, and
-                // turning it on means any standing one was about the settings
-                // as they were, so it has to be re-earned.
-                let _ = crate::settings::set_output_problem(None);
-                if !now && !mid_split_setup(ctx.link) {
-                    // Turning it on acts on the state the headset is in now,
-                    // for the same reason the switch above it does: waiting for
-                    // the next power cycle reads as a setting that does nothing.
-                    reconcile_output(ctx);
-                }
                 redraw_panel(ctx);
             }
         }
@@ -1248,29 +1169,12 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
             let View::Output(slot) = ctx.view else {
                 return;
             };
-            // Resolved against the list this paint drew, then re-read from the
-            // system for its current name: the id is the durable half, and the
-            // stored name is only ever a label for it.
             if let Some(id) = ctx.output_ids.get(i).cloned() {
-                let name = audio::render_outputs()
-                    .into_iter()
-                    .find(|d| d.id == id)
-                    .map(|d| d.name)
-                    .unwrap_or_else(|| id.clone());
-                let _ = crate::settings::set_output_choice(slot, &id, &name);
-                // Same reasoning as turning the switch on: choosing the device
-                // is the step that made the setting actionable, so act on where
-                // the headset is now rather than waiting for it to move. Any
-                // standing complaint was about the device that was chosen
-                // before, so it is dropped and has to be re-earned.
-                let _ = crate::settings::set_output_problem(None);
-                if !mid_split_setup(ctx.link) {
-                    reconcile_output(ctx);
-                }
                 ctx.view = View::Settings;
-                redraw_panel(ctx);
+                choose_output(ctx, slot, &id);
             }
         }
+        t => apply_target(ctx, t),
     }
 }
 
@@ -1281,7 +1185,7 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
 fn set_appearance(ctx: &mut Ctx, a: crate::ui::theme::Appearance) {
     if crate::settings::set_appearance(a) {
         apply_appearance();
-        redraw_panel(ctx);
+        refresh_views(ctx);
     }
 }
 
@@ -1417,6 +1321,34 @@ fn on_command(id: usize, ctx: &mut Ctx) {
         i if (ID_NOISE_BASE..ID_NOISE_BASE + 3).contains(&i) => {
             let mode = [NoiseMode::Off, NoiseMode::Anc, NoiseMode::Ambient][i - ID_NOISE_BASE];
             set_noise_mode(ctx, mode);
+        }
+        i if (ID_EQ_PRESET_BASE..ID_EQ_PRESET_BASE + 4).contains(&i) => {
+            apply_target(ctx, HitTarget::EqPreset((i - ID_EQ_PRESET_BASE) as u8));
+        }
+        i if (ID_WHEEL_BASE..ID_WHEEL_BASE + WHEEL_FUNCTIONS.len()).contains(&i) => {
+            apply_target(ctx, HitTarget::Wheel(WHEEL_FUNCTIONS[i - ID_WHEEL_BASE].0));
+        }
+        i if (ID_TOGGLE_BASE..ID_TOGGLE_BASE + TOGGLES.len()).contains(&i) => {
+            apply_target(ctx, TOGGLES[i - ID_TOGGLE_BASE]);
+        }
+        i if (ID_APPEARANCE_BASE..ID_APPEARANCE_BASE + 3).contains(&i) => {
+            let t = [
+                HitTarget::AppearanceSystem,
+                HitTarget::AppearanceDark,
+                HitTarget::AppearanceLight,
+            ];
+            apply_target(ctx, t[i - ID_APPEARANCE_BASE]);
+        }
+        i if (ID_EQ_BAND_BASE..ID_EQ_BAND_BASE + 130).contains(&i) => {
+            let k = i - ID_EQ_BAND_BASE;
+            set_eq_band(ctx, k / 13, (k % 13) as i8 - 6);
+        }
+        i if (ID_OUTPUT_BASE..ID_OUTPUT_BASE + 300).contains(&i) => {
+            let k = i - ID_OUTPUT_BASE;
+            let slot = window::SLOTS[k / 100];
+            if let Some(id) = window::output_id(k % 100) {
+                choose_output(ctx, slot, &id);
+            }
         }
         i if (ID_ANC_BASE + 1..=ID_ANC_BASE + 4).contains(&i) => {
             let level = (i - ID_ANC_BASE) as u8;
@@ -1599,3 +1531,147 @@ pub fn process_running(exe_name: &str) -> bool {
 /// Core Audio path is compiled but never called.
 #[allow(dead_code)]
 const _UNUSED: BOOL = FALSE;
+
+/// What a control does, wherever it was pressed: the panel and the main window
+/// both land here, so the two cannot drift apart. Repaints only what is open.
+fn apply_target(ctx: &mut Ctx, target: HitTarget) {
+    match target {
+        HitTarget::Refresh => {
+            let _ = ctx.commands.send(Command::Refresh);
+            // Refresh means "re-read everything", including whether Synapse is
+            // still running. Only the device half comes back from the worker.
+            if let Ok(mut s) = ctx.state.lock() {
+                s.warn_vendor_software = crate::warn_vendor_software();
+            }
+            refresh_views(ctx);
+        }
+        HitTarget::MutePill => toggle_os_mute(ctx),
+        HitTarget::NoiseOff => set_noise_mode(ctx, NoiseMode::Off),
+        HitTarget::NoiseAnc => set_noise_mode(ctx, NoiseMode::Anc),
+        HitTarget::NoiseAmbient => set_noise_mode(ctx, NoiseMode::Ambient),
+        HitTarget::AncLevel(level) => send_noise(ctx, |n| NoiseControl {
+            anc_level: level,
+            ..n
+        }),
+        HitTarget::AppearanceSystem => set_appearance(ctx, crate::ui::theme::Appearance::System),
+        HitTarget::AppearanceDark => set_appearance(ctx, crate::ui::theme::Appearance::Dark),
+        HitTarget::AppearanceLight => set_appearance(ctx, crate::ui::theme::Appearance::Light),
+        HitTarget::ToggleStartup => {
+            let target_exe = crate::install::installed_exe()
+                .filter(|p| p.exists())
+                .or_else(|| std::env::current_exe().ok());
+            if let Some(exe) = target_exe {
+                let now = crate::settings::run_on_startup();
+                let _ = crate::settings::set_run_on_startup(!now, &exe);
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::ToggleWarning => {
+            let now = crate::settings::show_synapse_warning();
+            if crate::settings::set_show_synapse_warning(!now) {
+                if let Ok(mut s) = ctx.state.lock() {
+                    s.warn_vendor_software = crate::warn_vendor_software();
+                }
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::Wheel(v) => {
+            let _ = ctx.commands.send(Command::SetWheel(v));
+        }
+        HitTarget::EqPreset(slot) => {
+            let _ = ctx.commands.send(Command::SelectEq(slot));
+        }
+        HitTarget::ToggleLowBattery => {
+            let now = crate::settings::warn_low_battery();
+            if crate::settings::set_warn_low_battery(!now) {
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::ToggleHotkeys => {
+            let now = crate::settings::hotkeys();
+            if crate::settings::set_hotkeys(!now) {
+                set_hotkeys(ctx, !now);
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::ToggleOutputSwitch => {
+            let now = crate::settings::switch_output_when_off();
+            if crate::settings::set_switch_output_when_off(!now) {
+                if now {
+                    // Turning it off cancels any move still owed. The sound is
+                    // left where it is — the user may well be listening to it —
+                    // but a switched-off feature must not act on a later
+                    // power-on. The complaint goes with it: a feature that is
+                    // off has nothing to report.
+                    let _ = crate::settings::set_restore_output(None);
+                    let _ = crate::settings::set_output_problem(None);
+                } else {
+                    // Turning it on acts on the state the headset is in now.
+                    // Waiting for the next transition would mean switching it
+                    // on with the headset already off and watching nothing
+                    // happen, which reads as a setting that does not work.
+                    //
+                    // The old complaint goes first: it was about a setting the
+                    // user has just changed, so it has to be re-earned rather
+                    // than left standing over a fresh attempt.
+                    let _ = crate::settings::set_output_problem(None);
+                    reconcile_output(ctx);
+                }
+                refresh_views(ctx);
+            }
+        }
+        HitTarget::ToggleSplit => {
+            let now = crate::settings::split_game_and_chat();
+            if crate::settings::set_split_game_and_chat(!now) {
+                // The complaint goes either way: turning the split off retires
+                // a message about a feature that is no longer running, and
+                // turning it on means any standing one was about the settings
+                // as they were, so it has to be re-earned.
+                let _ = crate::settings::set_output_problem(None);
+                if !now && !mid_split_setup(ctx.link) {
+                    // Turning it on acts on the state the headset is in now,
+                    // for the same reason the switch above it does: waiting for
+                    // the next power cycle reads as a setting that does nothing.
+                    reconcile_output(ctx);
+                }
+                refresh_views(ctx);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Stores the device chosen for a slot and acts on it.
+fn choose_output(ctx: &mut Ctx, slot: crate::output::Slot, id: &str) {
+    // Re-read from the system for its current name: the id is the durable
+    // half, and the stored name is only ever a label for it.
+    let name = audio::render_outputs()
+        .into_iter()
+        .find(|d| d.id == id)
+        .map(|d| d.name)
+        .unwrap_or_else(|| id.to_string());
+    let _ = crate::settings::set_output_choice(slot, id, &name);
+    // Same reasoning as turning the switch on: choosing the device is the step
+    // that made the setting actionable, so act on where the headset is now
+    // rather than waiting for it to move. Any standing complaint was about the
+    // device chosen before, so it is dropped and has to be re-earned.
+    let _ = crate::settings::set_output_problem(None);
+    if !mid_split_setup(ctx.link) {
+        reconcile_output(ctx);
+    }
+    refresh_views(ctx);
+}
+
+/// Sets one band of the active preset, if the headset lets it be written.
+fn set_eq_band(ctx: &mut Ctx, band: usize, db: i8) {
+    let Some(mut t) = shown_state(ctx)
+        .eq
+        .filter(|t| headset_protocol::WRITE_SLOTS.contains(&t.slot))
+    else {
+        return;
+    };
+    t.bands[band] = db;
+    let _ = ctx.commands.send(Command::SetEq(t));
+    ctx.pending_eq = Some(t);
+    refresh_views(ctx);
+}

@@ -15,11 +15,11 @@ All notable changes to this project are documented here. The format follows
 - **Equalizer in the panel**: the four presets as a segment row, and the active preset's
   bands as a graph whose points drag. A failed EQ read leaves the other readings alone.
   The sequence was captured over the cable and is sent the same way through the dongle.
-- **Main window (prototype)**, built with Slint: double-click the tray icon or pick
-  *Open window* in its menu. The Overview page shows battery, microphone, connection and
-  a summary. The Sound page has the Game/Chat mix and sidetone sliders (sent on release,
-  or per arrow key) and noise control with the ANC level. The other four pages are
-  placeholders.
+- **Main window**, built with Slint: double-click the tray icon or pick *Open window* in
+  its menu. Six pages after the redesign: Overview, Sound, Equalizer (presets and ten band
+  sliders over the curve), Output routing (both switches with device pickers), Headset
+  (wheel) and App (switches and appearance). Every control runs the same action as the
+  panel, sends on release and shows the headset's read-back.
 
 ### Changed
 

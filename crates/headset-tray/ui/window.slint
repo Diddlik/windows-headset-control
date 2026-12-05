@@ -311,6 +311,285 @@ component SliderRow inherits VerticalLayout {
     }
 }
 
+// An on/off switch, 46 x 28 as in the panel.
+component Switch inherits Pressable {
+    in property <bool> on;
+    width: 46px;
+    height: 28px;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: on ? Theme.accent : Theme.line;
+    background: on ? Theme.accent : Theme.seg;
+    accessible-checkable: true;
+    accessible-checked: on;
+    Rectangle {
+        x: root.on ? parent.width - 23px : 3px;
+        y: 3px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: root.on ? Theme.on-accent : Theme.muted;
+    }
+}
+
+// Title and description with a switch. A problem replaces the description, in
+// the danger colour, while the feature it belongs to is on.
+component ToggleRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> desc;
+    in property <string> problem;
+    in property <bool> on;
+    callback toggled;
+
+    padding-left: 16px;
+    padding-right: 16px;
+    padding-top: 12px;
+    padding-bottom: 12px;
+    spacing: 16px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-size: 14px;
+            color: Theme.text;
+        }
+        Text {
+            text: root.problem != "" ? root.problem : root.desc;
+            font-size: 12px;
+            color: root.problem != "" ? Theme.danger : Theme.muted;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Switch {
+            label: root.title;
+            on: root.on;
+            clicked => {
+                root.toggled();
+            }
+        }
+    }
+}
+
+component Separator inherits Rectangle {
+    height: 1px;
+    background: Theme.line;
+}
+
+// A drop-down of Windows playback devices. Shows the stored choice's label,
+// which also says when the chosen device is unplugged.
+component Picker inherits Pressable {
+    in property <string> value;
+    in property <[string]> options;
+    callback picked(int);
+
+    height: 34px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: Theme.line;
+    background: Theme.seg;
+    clicked => {
+        popup.show();
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            text: root.value;
+            font-size: 13px;
+            color: Theme.text;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Path {
+            width: 10px;
+            height: 10px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 10;
+            viewbox-height: 10;
+            commands: "M1 3l4 4 4-4";
+            stroke: Theme.muted;
+            stroke-width: 1.5px;
+        }
+    }
+    popup := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        Rectangle {
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 4px;
+                for o[i] in root.options: Pressable {
+                    label: o;
+                    height: 32px;
+                    border-radius: 6px;
+                    background: self.hovered ? Theme.seg : transparent;
+                    clicked => {
+                        root.picked(i);
+                        popup.close();
+                    }
+                    Text {
+                        x: 8px;
+                        width: parent.width - 16px;
+                        text: o;
+                        font-size: 13px;
+                        color: Theme.text;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+                if root.options.length == 0: Text {
+                    height: 32px;
+                    text: "No playback devices found.";
+                    font-size: 13px;
+                    color: Theme.muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
+
+component PickerRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <[string]> options;
+    callback picked(int);
+
+    padding-left: 32px;
+    padding-right: 16px;
+    padding-bottom: 12px;
+    spacing: 12px;
+    Text {
+        width: 120px;
+        text: root.label;
+        font-size: 13px;
+        color: Theme.muted;
+        vertical-alignment: center;
+    }
+    Picker {
+        width: 320px;
+        label: root.label;
+        value: root.value;
+        options: root.options;
+        picked(i) => {
+            root.picked(i);
+        }
+    }
+    Rectangle { }
+}
+
+// One EQ band, -6..=6 dB, upright. Sends on release, or per arrow key.
+component BandSlider inherits Rectangle {
+    in property <int> value;
+    in property <bool> known;
+    in property <bool> enabled: true;
+    in property <string> label;
+    callback committed(int);
+
+    property <int> drag-value;
+    property <bool> has-pending;
+    property <int> pending;
+    property <int> shown: ta.pressed ? drag-value : has-pending ? pending : value;
+    property <length> knob: 16px;
+    property <length> span: self.height - knob;
+
+    changed value => {
+        has-pending = false;
+    }
+    changed known => {
+        has-pending = false;
+    }
+    function value-at(y: length) -> int {
+        return clamp(round(6 - (y - knob / 2) / span * 12), -6, 6);
+    }
+    function commit(v: int) {
+        has-pending = true;
+        pending = v;
+        root.committed(v);
+    }
+
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: known ? "\{shown} dB" : "not read";
+    accessible-value-minimum: -6;
+    accessible-value-maximum: 6;
+    accessible-value-step: 1;
+    forward-focus: fs;
+
+    fs := FocusScope {
+        enabled: root.enabled && root.known;
+        key-pressed(e) => {
+            if (e.text == Key.UpArrow || e.text == Key.RightArrow) {
+                root.commit(min(6, root.shown + 1));
+                return accept;
+            }
+            if (e.text == Key.DownArrow || e.text == Key.LeftArrow) {
+                root.commit(max(-6, root.shown - 1));
+                return accept;
+            }
+            reject
+        }
+    }
+
+    Rectangle {
+        x: (parent.width - 4px) / 2;
+        width: 4px;
+        border-radius: 2px;
+        background: Theme.line;
+    }
+
+    if root.known: Rectangle {
+        x: (parent.width - root.knob) / 2;
+        y: root.span * (6 - root.shown) / 12;
+        width: root.knob;
+        height: root.knob;
+        border-radius: root.knob / 2;
+        background: Theme.accent;
+        border-width: 2px;
+        border-color: Theme.card;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled && root.known;
+        pointer-event(e) => {
+            if (e.button != PointerEventButton.left) {
+                return;
+            }
+            if (e.kind == PointerEventKind.down) {
+                fs.focus();
+                root.drag-value = root.value-at(self.mouse-y);
+            } else if (e.kind == PointerEventKind.up) {
+                root.commit(root.drag-value);
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = root.value-at(self.mouse-y);
+            }
+        }
+    }
+
+    Rectangle {
+        x: -2px;
+        y: -4px;
+        width: parent.width + 4px;
+        height: parent.height + 8px;
+        border-radius: 6px;
+        border-width: fs.has-focus ? 2px : 0px;
+        border-color: Theme.accent;
+    }
+}
+
 struct SummaryRow {
     label: string,
     value: string,
@@ -360,6 +639,31 @@ export component MainWindow inherits Window {
     callback set-side(int);
     callback set-noise(int);
     callback set-anc(int);
+    callback set-eq-preset(int);
+    callback set-eq-band(int, int);
+    callback set-wheel(int);
+    // By index: output switch, split, low battery, Synapse, hotkeys, startup.
+    callback toggle(int);
+    callback set-appearance(int);
+    // Slot (fallback, game, chat) and index into `outputs`.
+    callback choose-output(int, int);
+
+    // The active preset's ten gains; empty while not read.
+    in property <[int]> eq-bands;
+    in property <int> eq-slot: -1;
+    in property <bool> eq-writable;
+    // The curve through the knob centres, in graph pixels (540 x 204).
+    in property <string> eq-path;
+    in property <bool> wheel-available;
+    in property <int> wheel-active: -1;
+    in property <[bool]> toggles: [false, false, false, false, false, false];
+    in property <string> switch-problem;
+    in property <string> split-problem;
+    in property <[string]> slot-values: ["", "", ""];
+    in property <[string]> outputs;
+    in property <int> appearance;
+    in property <string> appearance-text;
+    in property <string> version;
 
     property <[string]> pages: ["Overview", "Sound", "Equalizer", "Output routing", "Headset", "App"];
 
@@ -776,11 +1080,301 @@ export component MainWindow inherits Window {
                 }
             }
 
-            if root.page > 1: Card {
-                height: 120px;
+            if root.page == 2: VerticalLayout {
+                spacing: 16px;
+                opacity: root.live ? 1 : 0.45;
+
+                HorizontalLayout {
+                    alignment: start;
+                    Segmented {
+                        width: 420px;
+                        items: ["Standard", "Game", "Movie", "Music"];
+                        // Slots 4 to 8 light no segment: none of the four names them.
+                        active: root.eq-slot < 4 ? root.eq-slot : -1;
+                        enabled: root.live;
+                        picked(i) => {
+                            root.set-eq-preset(i);
+                        }
+                    }
+                }
+
+                if root.live && root.eq-slot >= 0 && !root.eq-writable: Text {
+                    text: "Slot \{root.eq-slot} is active. It was set in Synapse. This app can show it but not change it. Pick a preset above to edit bands.";
+                    font-size: 12px;
+                    color: Theme.warn;
+                    wrap: word-wrap;
+                }
+
+                Card {
+                    height: 300px;
+                    Rectangle {
+                        x: 16px;
+                        y: 16px;
+                        width: parent.width - 32px;
+                        height: parent.height - 32px;
+
+                        for l[i] in ["+6 dB", "0", "−6 dB"]: Text {
+                            x: 0;
+                            y: 22px + 8px + i * 102px - 8px;
+                            width: 40px;
+                            height: 16px;
+                            text: l;
+                            font-size: 11px;
+                            color: Theme.muted;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+
+                        graph := Rectangle {
+                            x: 52px;
+                            width: parent.width - 52px;
+                            property <length> band-w: self.width / 10;
+                            property <bool> known: root.eq-bands.length == 10;
+
+                            Rectangle {
+                                y: 22px + 110px;
+                                height: 1px;
+                                background: Theme.muted;
+                                opacity: 0.6;
+                            }
+                            if graph.known: Path {
+                                y: 22px + 8px;
+                                width: parent.width;
+                                height: 204px;
+                                // 1:1 with the graph, which the fixed window
+                                // size keeps at 540 x 204 px.
+                                viewbox-width: 540;
+                                viewbox-height: 204;
+                                commands: root.eq-path;
+                                stroke: Theme.accent;
+                                stroke-width: 2px;
+                                opacity: 0.55;
+                            }
+                            for f[i] in ["31", "63", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]: Rectangle {
+                                x: i * graph.band-w;
+                                width: graph.band-w;
+                                property <int> v: graph.known ? root.eq-bands[i] : 0;
+                                Text {
+                                    y: 0;
+                                    height: 16px;
+                                    text: !graph.known ? "--" : v > 0 ? "+\{v}" : "\{v}";
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    color: Theme.text;
+                                    horizontal-alignment: center;
+                                }
+                                BandSlider {
+                                    x: (parent.width - 28px) / 2;
+                                    y: 22px;
+                                    width: 28px;
+                                    height: 220px;
+                                    label: "\{f} Hz";
+                                    value: v;
+                                    known: graph.known;
+                                    enabled: root.live && root.eq-writable;
+                                    opacity: root.eq-writable ? 1 : 0.5;
+                                    committed(db) => {
+                                        root.set-eq-band(i, db);
+                                    }
+                                }
+                                Text {
+                                    y: 22px + 220px + 6px;
+                                    height: 16px;
+                                    text: f;
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Text {
-                    text: "This page is not built yet in the prototype.";
-                    font-size: 13px;
+                    text: "Drag a band and let go to send it. The headset stores each preset itself, so your changes stay without the app. Slots 4–8 can be read here but not written.";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.page == 3: VerticalLayout {
+                spacing: 16px;
+                Card {
+                    VerticalLayout {
+                        ToggleRow {
+                            title: "Switch output when the headset is off";
+                            desc: "Move Windows sound to another device, and back when the headset turns on.";
+                            problem: root.switch-problem;
+                            on: root.toggles[0];
+                            toggled => {
+                                root.toggle(0);
+                            }
+                        }
+                        // Always shown, even with the switch off: choosing the
+                        // device is what makes the switch do anything.
+                        PickerRow {
+                            label: "Play through";
+                            value: root.slot-values[0];
+                            options: root.outputs;
+                            picked(i) => {
+                                root.choose-output(0, i);
+                            }
+                        }
+                        Separator { }
+                        ToggleRow {
+                            title: "Split game and chat";
+                            desc: "Calls use the chat channel, everything else the game channel.";
+                            problem: root.split-problem;
+                            on: root.toggles[1];
+                            toggled => {
+                                root.toggle(1);
+                            }
+                        }
+                        if root.toggles[1]: PickerRow {
+                            label: "Game channel";
+                            value: root.slot-values[1];
+                            options: root.outputs;
+                            picked(i) => {
+                                root.choose-output(1, i);
+                            }
+                        }
+                        if root.toggles[1]: PickerRow {
+                            label: "Chat channel";
+                            value: root.slot-values[2];
+                            options: root.outputs;
+                            picked(i) => {
+                                root.choose-output(2, i);
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "These change the Windows default playback device. They act on the headset's state as it is now and again whenever it turns on or off.";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.page == 4: VerticalLayout {
+                spacing: 16px;
+                Card {
+                    opacity: root.wheel-active >= 0 ? 1 : 0.45;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
+                        Text {
+                            text: "Headset wheel";
+                            font-size: 14px;
+                            color: Theme.text;
+                        }
+                        Text {
+                            text: root.wheel-available
+                                ? "What the wheel on the ear cup adjusts. Stored on the headset."
+                                : "What the wheel on the ear cup adjusts. Only the PC model over its dongle can be read and set.";
+                            font-size: 12px;
+                            color: Theme.muted;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: start;
+                            Segmented {
+                                width: 420px;
+                                items: ["Mix", "Mic", "Bluetooth", "Off"];
+                                active: root.wheel-active;
+                                enabled: root.wheel-active >= 0;
+                                picked(i) => {
+                                    root.set-wheel(i);
+                                }
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "Room for headset features that are not captured yet: mic level, mic EQ, mic enhancements, low latency mode, auto power-off, dongle LED and audio prompts. Each appears here only once the app can read it from the headset.";
+                    font-size: 12px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.page == 5: VerticalLayout {
+                spacing: 16px;
+                Card {
+                    VerticalLayout {
+                        ToggleRow {
+                            title: "Start with Windows";
+                            desc: "Launch the tray app when you sign in.";
+                            on: root.toggles[5];
+                            toggled => {
+                                root.toggle(5);
+                            }
+                        }
+                        Separator { }
+                        ToggleRow {
+                            title: "Low battery warning";
+                            desc: "Notify once at 15% battery.";
+                            on: root.toggles[2];
+                            toggled => {
+                                root.toggle(2);
+                            }
+                        }
+                        Separator { }
+                        ToggleRow {
+                            title: "Synapse warning";
+                            desc: "Warn when Synapse may override settings.";
+                            on: root.toggles[3];
+                            toggled => {
+                                root.toggle(3);
+                            }
+                        }
+                        Separator { }
+                        ToggleRow {
+                            title: "Global hotkeys";
+                            desc: "Ctrl+Alt+M mic mute · Ctrl+Alt+N noise control.";
+                            on: root.toggles[4];
+                            toggled => {
+                                root.toggle(4);
+                            }
+                        }
+                    }
+                }
+                Card {
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        padding-top: 14px;
+                        padding-bottom: 14px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Appearance";
+                                font-size: 14px;
+                                color: Theme.text;
+                            }
+                            Text {
+                                text: root.appearance-text;
+                                font-size: 12px;
+                                color: Theme.muted;
+                            }
+                        }
+                        Segmented {
+                            width: 240px;
+                            items: ["AUTO", "DARK", "LIGHT"];
+                            active: root.appearance;
+                            picked(i) => {
+                                root.set-appearance(i);
+                            }
+                        }
+                    }
+                }
+                Text {
+                    text: "Headset Tray \{root.version} · Built with Slint · Right-click the tray icon to exit.";
+                    font-size: 12px;
                     color: Theme.muted;
                 }
             }

@@ -14,15 +14,28 @@ use slint::ComponentHandle;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_COMMAND};
 
-use crate::state::HeadsetState;
+use crate::output::Slot;
+use crate::state::{HeadsetState, WHEEL_FUNCTIONS};
 use crate::ui::layout::{self, SliderParam};
 use crate::ui::theme;
+use headset_protocol::WRITE_SLOTS;
 
 slint::include_modules!();
 
 thread_local! {
     /// Created on first open and kept: closing only hides it.
     static WINDOW: RefCell<Option<MainWindow>> = const { RefCell::new(None) };
+    /// Endpoint ids behind the `outputs` names the window last showed, so a
+    /// picked index resolves to the device that was on screen.
+    static OUTPUT_IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The slots the window's pickers count, in order.
+pub const SLOTS: [Slot; 3] = [Slot::Fallback, Slot::Game, Slot::Chat];
+
+/// The endpoint id behind the `i`th device the window offered.
+pub fn output_id(i: usize) -> Option<String> {
+    OUTPUT_IDS.with(|ids| ids.borrow().get(i).cloned())
 }
 
 /// Shows the window, creating it on first use.
@@ -42,6 +55,7 @@ pub fn open(owner: isize, state: &HeadsetState) {
             }
         }
         let Some(w) = cell.as_ref() else { return };
+        load_outputs(w);
         apply(w, state);
         if let Err(e) = w.show() {
             tracing::error!("showing the main window failed: {e}");
@@ -69,6 +83,48 @@ fn wire(w: &MainWindow, owner: isize) {
     w.on_set_side(move |v| post(owner, at(ID_SIDETONE_BASE, v, SIDETONE_MAX)));
     w.on_set_noise(move |i| post(owner, at(ID_NOISE_BASE, i, 2)));
     w.on_set_anc(move |l| post(owner, at(ID_ANC_BASE, l, 4).max(ID_ANC_BASE + 1)));
+    w.on_set_eq_preset(move |i| post(owner, at(ID_EQ_PRESET_BASE, i, 3)));
+    w.on_set_eq_band(move |band, db| {
+        let band = band.clamp(0, 9) as usize;
+        let db = (db.clamp(-6, 6) + 6) as usize;
+        post(owner, ID_EQ_BAND_BASE + band * 13 + db);
+    });
+    w.on_set_wheel(move |i| post(owner, at(ID_WHEEL_BASE, i, 3)));
+    w.on_toggle(move |i| post(owner, at(ID_TOGGLE_BASE, i, 5)));
+    w.on_set_appearance(move |i| post(owner, at(ID_APPEARANCE_BASE, i, 2)));
+    w.on_choose_output(move |slot, i| {
+        post(owner, ID_OUTPUT_BASE + at(0, slot, 2) * 100 + at(0, i, 99));
+    });
+}
+
+/// Re-reads the playback devices the pickers offer.
+fn load_outputs(w: &MainWindow) {
+    let (ids, names): (Vec<String>, Vec<slint::SharedString>) = crate::output_devices()
+        .into_iter()
+        .map(|(id, name)| (id, name.into()))
+        .unzip();
+    OUTPUT_IDS.with(|o| *o.borrow_mut() = ids);
+    w.set_outputs(list(names));
+}
+
+fn list<T: Clone + 'static>(v: Vec<T>) -> slint::ModelRc<T> {
+    slint::ModelRc::new(slint::VecModel::from(v))
+}
+
+/// The curve through the knob centres, in the graph's 540 x 204 px: ten
+/// 54 px columns, +6 dB at the top.
+fn eq_path(bands: &[i8; 10]) -> String {
+    bands
+        .iter()
+        .enumerate()
+        .map(|(i, db)| {
+            let cmd = if i == 0 { 'M' } else { 'L' };
+            let x = 54 * i + 27;
+            let y = 17 * (6 - i32::from(*db));
+            format!("{cmd}{x} {y}")
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn post(owner: isize, id: usize) {
@@ -171,6 +227,68 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     );
     w.set_noise_text(layout::format_noise(s.noise.filter(|_| live)).into());
     w.set_eq_text(layout::format_eq(s.eq.filter(|_| live)).into());
+
+    let eq = s.eq.filter(|_| live);
+    w.set_eq_slot(eq.map_or(-1, |t| i32::from(t.slot)));
+    w.set_eq_writable(eq.is_some_and(|t| WRITE_SLOTS.contains(&t.slot)));
+    w.set_eq_bands(list(
+        eq.map(|t| t.bands.iter().map(|b| i32::from(*b)).collect())
+            .unwrap_or_default(),
+    ));
+    w.set_eq_path(eq.map(|t| eq_path(&t.bands)).unwrap_or_default().into());
+
+    // Only through the dongle the values were captured on, and only while the
+    // headset says which one it holds.
+    let dongle = s.product_id == Some(crate::state::PC_DONGLE);
+    w.set_wheel_available(dongle);
+    let wheel = s
+        .wheel
+        .filter(|_| live && dongle)
+        .and_then(|v| WHEEL_FUNCTIONS.iter().position(|(x, _)| *x == v));
+    w.set_wheel_active(wheel.map_or(-1, |i| i as i32));
+
+    // Same order as the tray's `TOGGLES`.
+    let switch_on = crate::settings_switch_output();
+    let split_on = crate::settings_split_game_and_chat();
+    w.set_toggles(list(vec![
+        switch_on,
+        split_on,
+        crate::settings_warn_low_battery(),
+        crate::settings_show_warning(),
+        crate::settings_hotkeys(),
+        crate::settings_run_on_startup(),
+    ]));
+    // A problem is shown only while the feature that earned it is on.
+    let problem = crate::settings_output_problem();
+    let short = |on: bool, split: bool| {
+        problem
+            .filter(|p| on && p.is_about_split() == split)
+            .map_or("", |p| p.short())
+    };
+    w.set_switch_problem(short(switch_on, false).into());
+    w.set_split_problem(short(split_on, true).into());
+    w.set_slot_values(list(
+        SLOTS
+            .iter()
+            .map(|slot| {
+                let chosen = crate::settings_output_choice(*slot);
+                layout::output_choice_subtitle(
+                    *slot,
+                    chosen.as_ref().map(|(n, p)| (n.as_str(), *p)),
+                )
+                .into()
+            })
+            .collect(),
+    ));
+
+    let look = crate::settings::appearance();
+    w.set_appearance(match look {
+        theme::Appearance::System => 0,
+        theme::Appearance::Dark => 1,
+        theme::Appearance::Light => 2,
+    });
+    w.set_appearance_text(layout::appearance_subtitle(look).into());
+    w.set_version(env!("CARGO_PKG_VERSION").into());
 }
 
 /// Draws the window offscreen at 1x, as premultiplied BGRA, for

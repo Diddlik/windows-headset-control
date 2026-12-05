@@ -360,6 +360,11 @@ fn run_render_panel() {
     });
     ambient.sidetone = Some(9);
     ambient.game_chat = Some(6);
+    let mut synapse_slot = base.clone();
+    synapse_slot.eq = base.eq.map(|t| headset_protocol::EqTable { slot: 5, ..t });
+    let mut ps = base.clone();
+    ps.product_id = None;
+    ps.wheel = None;
     let window_cases = [
         ("window-overview", base.clone(), 0),
         ("window-disconnected", off.clone(), 0),
@@ -369,6 +374,14 @@ fn run_render_panel() {
         ("window-sound-ambient", ambient, 1),
         ("window-sound-disconnected", off.clone(), 1),
         ("light-window-sound", base.clone(), 1),
+        ("window-eq", base.clone(), 2),
+        ("window-eq-slot5", synapse_slot, 2),
+        ("high-contrast-window-eq", base.clone(), 2),
+        ("window-routing", base.clone(), 3),
+        ("window-headset", base.clone(), 4),
+        ("window-headset-ps", ps, 4),
+        ("window-app", base.clone(), 5),
+        ("light-window-app", base.clone(), 5),
     ];
     cases.push(("disconnected", off, View::Main));
 

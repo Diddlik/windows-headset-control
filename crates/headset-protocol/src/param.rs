@@ -66,15 +66,16 @@ pub const READ_ALLOWLIST: [u8; 17] = [
 
 /// Parameters this project may write, as the low 7 bits of the command byte.
 /// Every entry was observed being written by the vendor software.
-pub const WRITE_ALLOWLIST: [u8; 6] = [0x12, 0x18, 0x19, 0x1E, 0x5C, 0x6A];
+pub const WRITE_ALLOWLIST: [u8; 10] = [0x12, 0x15, 0x18, 0x19, 0x1E, 0x5C, 0x60, 0x61, 0x6A, 0x6B];
 
-/// Parameters observed being written with a two-byte payload. Every other
-/// writable parameter was observed carrying exactly one.
+/// Parameters observed being written with more than one payload byte, and the
+/// length each carried. Every other writable parameter was observed carrying
+/// exactly one.
 ///
 /// The length is part of what was observed, so it is enforced rather than left
 /// to the caller: a one-byte write of `0x12` would leave the device's other
 /// byte to chance, and a two-byte write of a level was never seen at all.
-pub const PAIR_WRITES: [u8; 1] = [0x12];
+pub const MULTI_BYTE_WRITES: [(u8, usize); 4] = [(0x12, 2), (0x15, 11), (0x60, 6), (0x6B, 11)];
 
 /// Parameters that take an index operand on read.
 pub const INDEXED_READS: [u8; 3] = [0x15, 0x60, 0x65];
@@ -305,11 +306,10 @@ pub fn encode_write(param: u8, value: u8) -> Result<[u8; CONTROL_REPORT_LEN], Pr
 
 /// The payload length this parameter was observed being written with.
 pub fn write_payload_len(param: u8) -> usize {
-    if PAIR_WRITES.contains(&param) {
-        2
-    } else {
-        1
-    }
+    MULTI_BYTE_WRITES
+        .iter()
+        .find(|(id, _)| *id == param)
+        .map_or(1, |(_, len)| *len)
 }
 
 /// Builds a write request carrying a whole payload, for the parameters that

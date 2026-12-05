@@ -60,7 +60,7 @@ pub(crate) mod place;
 use crate::state::HeadsetState;
 use crate::ui::{self, HitTarget, SliderParam, View};
 use crate::worker::Command;
-use headset_protocol::{NoiseControl, NoiseMode};
+use headset_protocol::{EqTable, NoiseControl, NoiseMode};
 
 /// Tray icon callback.
 const WM_TRAY: u32 = WM_APP + 1;
@@ -146,6 +146,12 @@ struct Ctx {
     /// device's own until the read-back arrives, exactly as `drag` is for the
     /// slider.
     pending_noise: Option<NoiseControl>,
+    /// EQ graph from the last render. `None` while it takes no input.
+    eq_graph: Option<crate::ui::layout::EqGraph>,
+    /// Band being dragged and the table it produces; written on release.
+    eq_drag: Option<(usize, EqTable)>,
+    /// EQ written but not yet read back, drawn like `pending_noise`.
+    pending_eq: Option<EqTable>,
     panel_visible: bool,
     /// The link state the output switch has already reacted to. `None` until
     /// the first read lands, which is why a fresh start does not count as a
@@ -380,6 +386,9 @@ pub fn run_ui_with<F: FnOnce(isize)>(
                 drag: None,
                 pending_slider: None,
                 pending_noise: None,
+                eq_graph: None,
+                eq_drag: None,
+                pending_eq: None,
                 panel_visible: false,
                 link: None,
                 restore_attempts: 0,
@@ -567,6 +576,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if let Some(ctx) = c.borrow_mut().as_mut() {
                     // The device has spoken; stop showing what was asked for.
                     ctx.pending_noise = None;
+                    ctx.pending_eq = None;
                     ctx.pending_slider = None;
                     note_link_change(hwnd, ctx);
                     check_battery(ctx);
@@ -592,8 +602,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_MOUSEMOVE if panel::tag(hwnd) == panel::TAG_PANEL => {
             if panel::left_button_down(wp) {
-                let (x, _) = panel::point_from_lparam(lp);
-                with_ctx(|ctx| on_panel_drag(ctx, x));
+                let (x, y) = panel::point_from_lparam(lp);
+                with_ctx(|ctx| on_panel_drag(ctx, x, y));
             }
             LRESULT(0)
         }
@@ -972,7 +982,9 @@ fn redraw_panel(ctx: &mut Ctx) {
         return;
     };
     let state = ctx.state.lock().map(|s| s.clone()).unwrap_or_default();
-    let state = state.with_pending_noise(ctx.pending_noise);
+    let state = state
+        .with_pending_noise(ctx.pending_noise)
+        .with_pending_eq(ctx.eq_drag.map(|(_, t)| t).or(ctx.pending_eq));
     let preview = crate::ui::layout::slider_preview(ctx.param, ctx.drag, ctx.pending_slider);
     let panel = ui::build(&state, ctx.view, ctx.param, preview);
     ctx.scale = unsafe { dpi::window_scale(ctx.panel_hwnd) };
@@ -988,6 +1000,7 @@ fn redraw_panel(ctx: &mut Ctx) {
     ctx.hits = panel.hits.clone();
     ctx.track = panel.track;
     ctx.level_track = panel.level_track;
+    ctx.eq_graph = panel.eq_graph;
     ctx.output_ids = panel.output_ids.clone();
 
     let first_show = !ctx.panel_visible;
@@ -1020,6 +1033,8 @@ fn hide_panel(ctx: &mut Ctx) {
     ctx.drag = None;
     ctx.pending_slider = None;
     ctx.pending_noise = None;
+    ctx.eq_drag = None;
+    ctx.pending_eq = None;
     // Always reopen on the main view; landing back in Settings is disorienting.
     ctx.view = View::Main;
 }
@@ -1128,6 +1143,18 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
         }
         HitTarget::Wheel(v) => {
             let _ = ctx.commands.send(Command::SetWheel(v));
+        }
+        HitTarget::EqPreset(slot) => {
+            let _ = ctx.commands.send(Command::SelectEq(slot));
+        }
+        HitTarget::EqBands => {
+            let current = ctx.state.lock().ok().and_then(|s| s.eq);
+            if let (Some(g), Some(mut t)) = (ctx.eq_graph, current) {
+                let band = g.band_at(lx);
+                t.bands[band] = g.db_at(ly);
+                ctx.eq_drag = Some((band, t));
+                redraw_panel(ctx);
+            }
         }
         HitTarget::ToggleLowBattery => {
             let now = crate::settings::warn_low_battery();
@@ -1256,12 +1283,21 @@ fn send_noise(ctx: &mut Ctx, f: impl FnOnce(NoiseControl) -> NoiseControl) {
     redraw_panel(ctx);
 }
 
-fn on_panel_drag(ctx: &mut Ctx, x: f32) {
+fn on_panel_drag(ctx: &mut Ctx, x: f32, y: f32) {
+    let s = if ctx.scale > 0.0 { ctx.scale } else { 1.0 };
+    if let (Some((band, mut t)), Some(g)) = (ctx.eq_drag, ctx.eq_graph) {
+        let db = g.db_at(y / s - crate::ui::theme::SHADOW);
+        if t.bands[band] != db {
+            t.bands[band] = db;
+            ctx.eq_drag = Some((band, t));
+            redraw_panel(ctx);
+        }
+        return;
+    }
     if ctx.drag.is_none() {
         return;
     }
     let Some(g) = ctx.track else { return };
-    let s = if ctx.scale > 0.0 { ctx.scale } else { 1.0 };
     let v = g.value_at(x / s - crate::ui::theme::SHADOW);
     if ctx.drag != Some(v) {
         ctx.drag = Some(v);
@@ -1275,6 +1311,12 @@ fn on_panel_drag(ctx: &mut Ctx, x: f32) {
 /// costs two exchanges, so writing every step of a drag would put the device
 /// seconds behind the knob.
 fn on_panel_release(ctx: &mut Ctx) {
+    if let Some((_, t)) = ctx.eq_drag.take() {
+        let _ = ctx.commands.send(Command::SetEq(t));
+        ctx.pending_eq = Some(t);
+        redraw_panel(ctx);
+        return;
+    }
     let Some(v) = ctx.drag.take() else { return };
     let cmd = match ctx.param {
         SliderParam::Sidetone => Command::SetSidetone(v),

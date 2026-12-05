@@ -5,7 +5,7 @@
 //! That is the whole point of the device-is-source-of-truth rule: a value we
 //! have not read, or that the device refused, must not render as a number.
 
-use headset_protocol::{NoiseControl, NoiseMode, Param, ParamFrame};
+use headset_protocol::{EqTable, NoiseControl, NoiseMode, Param, ParamFrame};
 
 /// The refusal byte. A named parameter answering with it means "unavailable",
 /// not the value 255.
@@ -86,6 +86,9 @@ pub struct HeadsetState {
     pub charging: Option<bool>,
     /// What the headset's wheel drives: a value of [`WHEEL_FUNCTIONS`].
     pub wheel: Option<u8>,
+    /// The active EQ slot and its bands. `None` until read, and whenever no
+    /// slot reads as active.
+    pub eq: Option<EqTable>,
     /// Set when the control channel opened but the dongle answered nothing.
     ///
     /// Distinct from `connected: None`, which says only that the link state has
@@ -126,6 +129,7 @@ impl HeadsetState {
         self.product_id = from.product_id;
         self.charging = from.charging;
         self.wheel = from.wheel;
+        self.eq = from.eq;
     }
 
     /// How the headset is reached, for the panel's status line. "2.4 GHZ" is
@@ -163,6 +167,16 @@ impl HeadsetState {
             if let Some(p) = pending {
                 out.noise = Some(p);
             }
+        }
+        out
+    }
+
+    /// This state with an EQ write that has not been confirmed yet, drawn the
+    /// same way as [`Self::with_pending_noise`].
+    pub fn with_pending_eq(&self, pending: Option<EqTable>) -> HeadsetState {
+        let mut out = self.clone();
+        if self.eq.is_some() && pending.is_some() {
+            out.eq = pending;
         }
         out
     }
@@ -207,6 +221,7 @@ impl HeadsetState {
                     self.mic_mute_hardware = None;
                     self.charging = None;
                     self.wheel = None;
+                    self.eq = None;
                 }
             }
             id if id == Param::Battery.id() => self.battery = value,

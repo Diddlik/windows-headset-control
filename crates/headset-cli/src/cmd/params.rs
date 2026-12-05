@@ -8,13 +8,16 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use headset_device::{ControlSession, HidBackend};
 use headset_protocol::{
-    encode_noise_write, encode_read, encode_write, NoiseControl, NoiseMode, Param, ParamFrame,
-    ResultCode, ANC_LEVEL_RANGE, INDEXED_READS, NOISE_PARAM, PAIR_WRITES, READ_ALLOWLIST,
-    WRITE_ALLOWLIST,
+    encode_eq_writes, encode_noise_write, encode_read, encode_write, slot_is_active,
+    write_payload_len, EqTable, NoiseControl, NoiseMode, Param, ParamFrame, ResultCode,
+    ANC_LEVEL_RANGE, BANDS_HZ, BAND_DB_RANGE, EQ_SLOT, EQ_TABLE, INDEXED_READS, NOISE_PARAM,
+    READ_ALLOWLIST, READ_SLOTS, WRITE_ALLOWLIST, WRITE_SLOTS,
 };
 use serde_json::json;
 
-use crate::cli::{GetArgs, NoiseArgs, NoiseModeArg, ParamAction, ParamArgs, SetArgs, WatchArgs};
+use crate::cli::{
+    EqArgs, GetArgs, NoiseArgs, NoiseModeArg, ParamAction, ParamArgs, SetArgs, WatchArgs,
+};
 use crate::render::json::SCHEMA_VERSION;
 
 /// Sidetone writes are preceded by `0x18 = 01`, which is what the vendor
@@ -319,6 +322,145 @@ fn render_noise(
     }
 }
 
+/// Preset names as the vendor UI labels slots 0-3. Higher slots were read but
+/// never selected, so they are shown by number only.
+const SLOT_NAMES: [&str; 4] = ["standard", "game", "movie", "music"];
+
+fn slot_name(slot: u8) -> Option<&'static str> {
+    SLOT_NAMES.get(slot as usize).copied()
+}
+
+/// One slot as read: its table and whether `0x60` marks it active. Either is
+/// `None` when the device refused or answered with something unobserved.
+struct EqSlot {
+    slot: u8,
+    table: Option<EqTable>,
+    active: Option<bool>,
+}
+
+fn read_eq_slot(session: &mut ControlSession, slot: u8) -> Result<(EqSlot, Vec<u8>)> {
+    let t = session.exchange(&encode_read(EQ_TABLE, Some(slot))?, EQ_TABLE, false)?;
+    let e = session.exchange(&encode_read(EQ_SLOT, Some(slot))?, EQ_SLOT, false)?;
+    let table = EqTable::from_payload(&t.payload).filter(|t| t.slot == slot);
+    let active = slot_is_active(&e.payload).filter(|_| e.payload[0] == slot);
+    Ok((
+        EqSlot {
+            slot,
+            table,
+            active,
+        },
+        e.payload,
+    ))
+}
+
+/// Show the EQ slots, or make one active, optionally with new bands.
+///
+/// A write is the five-frame sequence the vendor software sent for every preset
+/// switch and band change; see `headset_protocol::eq`.
+pub fn run_eq(backend: &dyn HidBackend, args: &EqArgs, as_json: bool) -> Result<String> {
+    if let Some(slot) = args.slot {
+        if !WRITE_SLOTS.contains(&slot) {
+            bail!(
+                "only slots {}..={} were observed being written; {slot} was not",
+                WRITE_SLOTS.start(),
+                WRITE_SLOTS.end()
+            );
+        }
+    }
+    let (lo, hi) = BAND_DB_RANGE;
+    if let Some(bands) = &args.bands {
+        if bands.len() != BANDS_HZ.len() {
+            bail!(
+                "--bands takes {} values, got {}",
+                BANDS_HZ.len(),
+                bands.len()
+            );
+        }
+        if let Some(db) = bands.iter().find(|db| **db < lo || **db > hi) {
+            bail!("band gains accept {lo}..={hi} dB; {db} was never observed");
+        }
+    }
+
+    let mut session = ControlSession::open(backend)?;
+    let Some(slot) = args.slot else {
+        let mut slots = Vec::new();
+        for s in READ_SLOTS {
+            slots.push(read_eq_slot(&mut session, s)?.0);
+        }
+        return Ok(render_eq(&slots, None, as_json));
+    };
+
+    let (current, entry) = read_eq_slot(&mut session, slot)?;
+    let Some(table) = current.table else {
+        bail!("the headset did not return slot {slot}'s EQ; it may be powered off or out of range");
+    };
+    let desired = EqTable {
+        slot,
+        bands: args
+            .bands
+            .as_deref()
+            .map_or(table.bands, |b| b.try_into().expect("length checked above")),
+    };
+    for (param, frame) in encode_eq_writes(desired, &entry)? {
+        let ack = session.exchange(&frame, param, true)?;
+        check_result(&ack, "eq")?;
+    }
+
+    let (now, _) = read_eq_slot(&mut session, slot)?;
+    Ok(render_eq(&[now], Some(desired), as_json))
+}
+
+fn render_eq(slots: &[EqSlot], requested: Option<EqTable>, as_json: bool) -> String {
+    if as_json {
+        let items: Vec<_> = slots
+            .iter()
+            .map(|s| {
+                json!({
+                    "slot": s.slot,
+                    "name": slot_name(s.slot),
+                    "active": s.active,
+                    "bands_db": s.table.map(|t| t.bands),
+                })
+            })
+            .collect();
+        return serde_json::to_string_pretty(&json!({
+            "schema_version": SCHEMA_VERSION,
+            "parameter": "eq",
+            "bands_hz": BANDS_HZ,
+            "slots": items,
+            "requested_bands_db": requested.map(|r| r.bands),
+            "applied": requested.map(|r| slots.first().and_then(|s| s.table) == Some(r)
+                && slots.first().and_then(|s| s.active) == Some(true)),
+            "wrote_to_device": requested.is_some(),
+        }))
+        .expect("serialization cannot fail");
+    }
+
+    let mut out = String::from("eq bands (Hz): 31 63 125 250 500 1k 2k 4k 8k 16k\n");
+    for s in slots {
+        let mark = match s.active {
+            Some(true) => "*",
+            Some(false) => " ",
+            None => "?",
+        };
+        let label = slot_name(s.slot).map_or(format!("slot {}", s.slot), str::to_string);
+        let bands = s.table.map_or("--".to_string(), |t| {
+            t.bands
+                .iter()
+                .map(|b| format!("{b:+}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        out.push_str(&format!("{mark} {:<8} {bands}\n", label));
+    }
+    if let (Some(asked), Some(now)) = (requested, slots.first()) {
+        if now.table != Some(asked) || now.active != Some(true) {
+            out.push_str("eq: the device does not report what was written\n");
+        }
+    }
+    out
+}
+
 fn check_result(ack: &ParamFrame, what: &str) -> Result<()> {
     match ack.result() {
         Some(ResultCode::Ok) | None => Ok(()),
@@ -363,10 +505,12 @@ pub fn run_param(backend: &dyn HidBackend, args: &ParamArgs, as_json: bool) -> R
                     hex_list(&WRITE_ALLOWLIST)
                 );
             }
-            if PAIR_WRITES.contains(id) {
+            let len = write_payload_len(*id);
+            if len != 1 {
                 bail!(
-                    "{id:#04x} was only ever observed being written with two payload bytes, \
-                     which `param set` cannot express. Use `headsetctl noise` for it."
+                    "{id:#04x} was only ever observed being written with {len} payload \
+                     bytes, which `param set` cannot express. Use `headsetctl noise` or \
+                     `headsetctl eq` for it."
                 );
             }
             let mut session = ControlSession::open(backend)?;

@@ -162,6 +162,8 @@ observed to change with it; see the Unknown bytes policy.
 | `0x6A` | `0x806A` | `0x80EA` | onboard slider function | ≥3 states; values named on `0x0577` only, see below | Toggling which parameter the wheel drives changed this value; the wheel then reported through a different parameter |
 | `0x2A` | `0x802A` | — | charging (cable in) | 0/1, on `0x0577` | See "The PC variant" below. Named on `0x0577` only |
 | `0x12` | `0x8012` | `0x8092` | noise control (mode + ANC level) | 2 bytes; see below | Three capture sessions isolating noise cancellation off/on, mode switching, and level 4→3→2→1→4 |
+| `0x15` | `0x8015` + slot | `0x8095` | EQ band table | slot + 10 bands, ±6 dB | See "Audio equalizer" below |
+| `0x60` | `0x8060` + slot | `0x80E0` | EQ slot entry; byte 3 = active | 6 bytes; only byte 3 named | See "Audio equalizer" below |
 
 Writes observed but not otherwise identified: `0x9E` (written `01` during startup).
 `0x98` is written `01` immediately before every `0x99` sidetone write, in both
@@ -169,10 +171,8 @@ directions of a mute transition, and is not written before any other parameter �
 recorded as sidetone-adjacent, not as a general preamble.
 
 Reads observed whose meaning is **unknown**, and which are deliberately unnamed:
-`0x15` (indexed 0–8, 11 bytes), `0x16`, `0x17` (10 bytes),
-`0x2C`, `0x5D`, `0x5F`, `0x60` (indexed 0–8, 6 bytes), `0x65` (indexed, 2 bytes),
-`0x66`. The indexed shape of `0x15`/`0x60` is consistent with a nine-entry table, but
-no interpretation of their payload bytes is recorded, and none may be assumed.
+`0x16`, `0x17` (10 bytes), `0x2C`, `0x5D`, `0x5F`, `0x65` (indexed, 2 bytes), `0x66`.
+None of them changed when the active EQ preset was switched.
 
 ### Noise control, parameter `0x12` (2026-08-02, first-party)
 
@@ -311,6 +311,49 @@ through the dongle. While charging on the cable the headset pushed a battery eve
 `0x60` and `0x6B` tables over the cable; none of them is allowlisted or interpreted.
 Writes sent to the dongle while the headset was on its cable were refused with `ff`,
 which is why the tray prefers the cable whenever it is present.
+
+### Audio equalizer: `0x15` and `0x60` (2026-12-05, first-party)
+
+Captured with USBPcap against the PC variant on its cable (`0x0576`, so byte 9 = `00`),
+the vendor software driving it. Plan: `docs/history/plans/2026-12-05-audio-eq-capture.md`.
+
+**Every preset switch and every band change was the same five writes**, each
+acknowledged `00`. Switching Standard → Game → Movie → Music → Game:
+
+```text
+0xE1 = 01
+0x95 = 00 00 00 00 00 00 00 00 00 00 00      (Standard)
+0xE0 = 00 00 01 01 00 00
+0xE1 = 02
+0xEB = 00 00 00 01 01 00 00 00 00 00 00
+...    01 02 02 00 00 01 01 02 03 03 03      (Game; 0xE0 = 01 01 01 01 01 01)
+...    02 03 03 03 81 84 84 02 03 03 03      (Movie; 0xE0 = 02 03 01 01 03 00)
+...    03 02 02 00 00 01 81 81 03 03 03      (Music; 0xE0 = 03 02 01 01 02 00)
+```
+
+**`0x15` is slot + ten bands.** Byte 0 is the slot, bytes 1–10 the bands 31 Hz … 16 kHz
+in the vendor UI's order, each sign-magnitude dB (bit 7 negative). Established by
+dragging one band at a time in the Game preset: 1 kHz +1 → +2 changed byte 6 only
+(`01` → `02`); dragged past the bottom and top it clamped at `86` and `06`; 16 kHz +3 →
++4 changed byte 10 only. The values match what the vendor UI displayed for every preset.
+
+**It is stored on the headset.** Reading `0x15` indexed 0–8 returned exactly what had
+been written, including the user's own Game bands after a reset to the factory Game
+bands (`01 02 02 05 05 01 81 02 03 03 03`) and back. Slots 4–8 hold tables too; the vendor
+UI shows two more presets ("Esports"), but slots 4–8 were never written and are not named.
+
+**Byte 3 of `0x60` marks the active slot.** Read with Game active, `0x60[1]` = `01 01 01
+01 01 01` and the others carried `00` in byte 3; with Movie active, `0x60[2]` carried `01`
+and `0x60[1]` `00`. No other parameter in the read allowlist changed. Every `0xE0` write
+was the slot's entry as it reads, with byte 3 set to `01`. Bytes 1, 2, 4 and 5 are not
+identified and are sent back as read.
+
+`0x61` (written `01` before and `02` after the table) and `0x6B` (slot, then a constant
+`00 00 01 01 00 00 00 00 00 00`) are reproduced as observed and not interpreted. The same
+sequence came out over the cable for a preset switch and for a band change, so it is the
+only one this project sends. Over the dongle the sequence was not captured; it is sent
+there with byte 9 = `0x80`, as every other headset-proxied parameter is, on the
+assumption that it behaves as on the cable. That assumption is not evidence.
 
 ### What is out of scope of this protocol
 

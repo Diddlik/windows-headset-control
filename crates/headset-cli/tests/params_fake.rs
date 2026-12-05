@@ -534,7 +534,7 @@ fn param_set_refuses_a_single_byte_write_of_the_two_byte_parameter() {
         },
     };
     let err = params::run_param(&b, &args, false).unwrap_err().to_string();
-    assert!(err.contains("two"), "{err}");
+    assert!(err.contains("2 payload bytes"), "{err}");
     assert!(b.writes().is_empty());
 }
 

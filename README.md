@@ -56,6 +56,11 @@ drives; drag it and let go, and the change is sent once.
 
 **Noise control** is off, ANC, or ambient.
 
+**Equalizer** switches between the headset's four presets (Standard, Game, Movie,
+Music) and shows the active one's ten bands. Drag a point up or down to change that
+band, -6 to +6 dB; it is written when you let go and stored on the headset, where
+Synapse sees it too.
+
 The header says how the headset is reached: `2.4 GHZ` through the dongle, `USB CABLE`
 when it is plugged into the PC. Plugging the cable in drops the wireless link, so the
 tray switches to the cable by itself and back to the dongle when you unplug it. On the
@@ -138,7 +143,8 @@ warranty is offered. Running it may void your hardware warranty.
 Some things you might expect are **not** here, because they aren't the headset's to
 control: volume and software mic mute are handled by Windows, and Synapse's audio
 enhancements (bass boost, voice clarity, and so on) are processed on your PC by THX rather
-than on the headset. There is nothing for this app to send.
+than on the headset. There is nothing for this app to send. The 10-band **equalizer** is
+different: it lives on the headset, and `headsetctl eq` reads and switches it.
 
 ## Command line
 
@@ -155,6 +161,8 @@ noise-cancellation: anc level 4
 > headsetctl noise --level 2        # keeps the current mode
 noise-cancellation: anc level 2
 > headsetctl noise --mode ambient   # ambient has no level; the ANC level is retained
+> headsetctl eq --slot 2                         # make the movie preset active
+> headsetctl eq --slot 1 --bands 2,2,0,0,1,1,2,3,3,3   # game preset, new bands (dB)
 noise-cancellation: ambient (anc level 2)
 ```
 
@@ -164,6 +172,7 @@ noise-cancellation: ambient (anc level 2)
 | `get <name>` | sends a read request |
 | `set <name> <value>` | yes |
 | `noise` | reads; writes only when given `--mode` or `--level` |
+| `eq` | reads; writes only when given `--slot` (presets 0-3: standard, game, movie, music) |
 | `param get/set <id>` | yes, allowlisted identifiers only |
 
 `get` reports `unavailable` rather than a number when the headset refuses a read — which is

@@ -4,7 +4,9 @@
 //! value-to-position mapping and its inverse, and every clickable region can be
 //! tested without a GPU. `render` walks the primitive list and decides nothing.
 
-use headset_protocol::{NoiseControl, NoiseMode, ANC_LEVEL_RANGE};
+use headset_protocol::{
+    EqTable, NoiseControl, NoiseMode, ANC_LEVEL_RANGE, BANDS_HZ, BAND_DB_RANGE, WRITE_SLOTS,
+};
 
 use crate::output::{Problem, Slot};
 use crate::state::HeadsetState;
@@ -139,6 +141,10 @@ pub enum HitTarget {
     AppearanceLight,
     /// One segment of the wheel-function row: the value of `0x6A` it selects.
     Wheel(u8),
+    /// One segment of the EQ preset row: the slot it makes active.
+    EqPreset(u8),
+    /// The EQ band graph, live only while a writable slot is active.
+    EqBands,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,6 +269,8 @@ pub struct Panel {
     pub track: Option<TrackGeometry>,
     /// ANC level track, present only while the mode is ANC.
     pub level_track: Option<LevelTrack>,
+    /// EQ band graph, present only while it accepts input.
+    pub eq_graph: Option<EqGraph>,
     /// Endpoint ids in the order they were drawn, so a
     /// [`HitTarget::OutputChoice`] resolves against this paint rather than a
     /// fresh enumeration. Empty in every view but [`View::Output`].
@@ -299,6 +307,55 @@ impl LevelTrack {
         let span = (ANC_MAX - ANC_MIN) as f32;
         let t = ((px - self.x0) / (self.x1 - self.x0)).clamp(0.0, 1.0);
         ANC_MIN + (t * span).round() as u8
+    }
+}
+
+/// The EQ band graph: ten columns, [`BAND_DB_RANGE`] from bottom to top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EqGraph {
+    pub x0: f32,
+    pub x1: f32,
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl EqGraph {
+    pub fn x_for(&self, band: usize) -> f32 {
+        let n = (BANDS_HZ.len() - 1) as f32;
+        self.x0 + (self.x1 - self.x0) * band as f32 / n
+    }
+    pub fn y_for(&self, db: i8) -> f32 {
+        let (lo, hi) = BAND_DB_RANGE;
+        let t = (db.clamp(lo, hi) - lo) as f32 / (hi - lo) as f32;
+        self.bottom - (self.bottom - self.top) * t
+    }
+    /// Nearest band column to a pointer position.
+    pub fn band_at(&self, px: f32) -> usize {
+        let n = (BANDS_HZ.len() - 1) as f32;
+        let t = ((px - self.x0) / (self.x1 - self.x0)).clamp(0.0, 1.0);
+        (t * n).round() as usize
+    }
+    /// Nearest whole dB to a pointer position, clamped to the observed range.
+    pub fn db_at(&self, py: f32) -> i8 {
+        let (lo, hi) = BAND_DB_RANGE;
+        let t = ((self.bottom - py) / (self.bottom - self.top)).clamp(0.0, 1.0);
+        lo + (t * (hi - lo) as f32).round() as i8
+    }
+}
+
+/// EQ slots 0-3 as the vendor UI names them. Standard is shortened on its
+/// segment, where the full word wraps; the caption row spells it out.
+pub const EQ_PRESETS: [&str; 4] = ["Standard", "Game", "Movie", "Music"];
+const EQ_SEGMENTS: [&str; 4] = ["STD", "GAME", "MOVIE", "MUSIC"];
+
+/// The active EQ slot as the panel words it.
+pub fn format_eq(eq: Option<EqTable>) -> String {
+    match eq {
+        None => "--".to_string(),
+        Some(t) => match EQ_PRESETS.get(t.slot as usize) {
+            Some(name) => name.to_string(),
+            None => format!("Slot {}", t.slot),
+        },
     }
 }
 
@@ -419,6 +476,7 @@ pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Opti
 
     let mut track = None;
     let mut level_track = None;
+    let mut eq_graph = None;
     let mut output_ids = Vec::new();
     match view {
         View::Main => main_body(
@@ -429,6 +487,7 @@ pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Opti
             &mut y,
             &mut track,
             &mut level_track,
+            &mut eq_graph,
         ),
         View::Settings => settings_body(&mut b, state, &mut y),
         View::Output(slot) => output_body(&mut b, slot, &mut y, &mut output_ids),
@@ -460,6 +519,7 @@ pub fn build(state: &HeadsetState, view: View, param: SliderParam, preview: Opti
         height,
         track,
         level_track,
+        eq_graph,
         output_ids,
     }
 }
@@ -546,6 +606,7 @@ fn header(b: &mut Builder, state: &HeadsetState, view: View, y: &mut f32) {
     *y += HEADER_H;
 }
 
+#[allow(clippy::too_many_arguments)] // one out-slot per interactive region
 fn main_body(
     b: &mut Builder,
     state: &HeadsetState,
@@ -554,6 +615,7 @@ fn main_body(
     y: &mut f32,
     track: &mut Option<TrackGeometry>,
     level_track: &mut Option<LevelTrack>,
+    eq_graph: &mut Option<EqGraph>,
 ) {
     // ---- status card -------------------------------------------------------
     let card = Rect::new(MARGIN, *y, CONTENT_W, CARD_H);
@@ -779,6 +841,7 @@ fn main_body(
     *y = label_y + 18.0 + GAP;
 
     noise_section(b, state, y, level_track);
+    eq_section(b, state, y, eq_graph);
 
     // ---- warning banner ----------------------------------------------------
     // A silent dongle outranks the Synapse warning. A caution that something
@@ -1016,6 +1079,124 @@ fn noise_section(
                 text_secondary()
             }),
             align,
+        );
+    }
+    *y = label_y + 18.0 + GAP;
+}
+
+/// The EQ block: a caption row, the four preset segments, and the band graph
+/// of the active slot, drawn the way the vendor UI draws it.
+fn eq_section(b: &mut Builder, state: &HeadsetState, y: &mut f32, eq_graph: &mut Option<EqGraph>) {
+    let eq = state.eq;
+    b.caption(
+        Rect::new(MARGIN, *y, CONTENT_W, 14.0),
+        "EQUALIZER",
+        b.tint(text_secondary()),
+        Align::Left,
+    );
+    b.text(
+        Rect::new(MARGIN, *y - 3.0, CONTENT_W, 16.0),
+        &format_eq(eq),
+        FS_BODY,
+        W_SEMIBOLD,
+        b.tint(accent_text()),
+        Align::Right,
+    );
+    *y += 22.0;
+
+    let row = Rect::new(MARGIN, *y, CONTENT_W, SEGMENT_H);
+    let segments: Vec<(&str, HitTarget)> = EQ_SEGMENTS
+        .iter()
+        .zip(0u8..)
+        .map(|(n, s)| (*n, HitTarget::EqPreset(s)))
+        .collect();
+    segmented(
+        b,
+        row,
+        &segments,
+        eq.map(|t| t.slot as usize)
+            .filter(|s| *s < EQ_SEGMENTS.len()),
+    );
+    *y = row.bottom() + 14.0;
+
+    // ---- band graph --------------------------------------------------------
+    let g = EqGraph {
+        x0: MARGIN + 10.0,
+        x1: MARGIN + CONTENT_W - 10.0,
+        top: *y + 6.0,
+        bottom: *y + 86.0,
+    };
+    let live = eq.is_some_and(|t| WRITE_SLOTS.contains(&t.slot)) && !b.dim;
+    let shade = |c: Color| {
+        if live {
+            c
+        } else {
+            c.with_alpha(DISABLED_ALPHA)
+        }
+    };
+    for band in 0..BANDS_HZ.len() {
+        let x = g.x_for(band);
+        b.p.push(Primitive::Line {
+            x0: x,
+            y0: g.top,
+            x1: x,
+            y1: g.bottom,
+            w: 1.0,
+            color: shade(track_inactive()),
+        });
+    }
+    let zero = g.y_for(0);
+    b.p.push(Primitive::Line {
+        x0: g.x0,
+        y0: zero,
+        x1: g.x1,
+        y1: zero,
+        w: 1.0,
+        color: shade(track_inactive()),
+    });
+    if let Some(t) = eq {
+        let points: Vec<(f32, f32)> = t
+            .bands
+            .iter()
+            .enumerate()
+            .map(|(i, db)| (g.x_for(i), g.y_for(*db)))
+            .collect();
+        b.p.push(Primitive::Path {
+            points: points.clone(),
+            closed: false,
+            fill: None,
+            stroke: Some(shade(accent())),
+            stroke_w: TRACK_LINE_W,
+        });
+        for (x, py) in points {
+            b.p.push(Primitive::Circle {
+                cx: x,
+                cy: py,
+                r: KNOB_R - 2.0,
+                fill: Some(shade(accent())),
+                stroke: None,
+                stroke_w: 0.0,
+            });
+        }
+    }
+    if live {
+        let area = Rect::new(MARGIN, g.top - 8.0, CONTENT_W, g.bottom - g.top + 16.0);
+        b.hits.push((area, HitTarget::EqBands));
+        *eq_graph = Some(g);
+    }
+    let label_y = g.bottom + 8.0;
+    for (i, hz) in BANDS_HZ.iter().enumerate() {
+        let label = if *hz >= 1000 {
+            format!("{}K", hz / 1000)
+        } else {
+            hz.to_string()
+        };
+        let x = g.x_for(i);
+        b.caption(
+            Rect::new(x - 16.0, label_y, 32.0, 14.0),
+            &label,
+            b.tint(text_secondary()),
+            Align::Center,
         );
     }
     *y = label_y + 18.0 + GAP;
@@ -1691,7 +1872,55 @@ mod tests {
             product_id: Some(0x101B),
             charging: None,
             wheel: None,
+            eq: Some(EqTable {
+                slot: 1,
+                bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
+            }),
         }
+    }
+
+    #[test]
+    fn eq_graph_maps_both_ways() {
+        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
+        let g = p.eq_graph.expect("live with a writable slot active");
+        for band in 0..BANDS_HZ.len() {
+            assert_eq!(g.band_at(g.x_for(band)), band);
+        }
+        for db in -6..=6 {
+            assert_eq!(g.db_at(g.y_for(db)), db);
+        }
+        assert_eq!(g.db_at(g.top - 50.0), 6, "clamped at the observed top");
+        assert_eq!(
+            g.db_at(g.bottom + 50.0),
+            -6,
+            "clamped at the observed bottom"
+        );
+    }
+
+    #[test]
+    fn eq_offers_the_four_presets_and_marks_the_active_one() {
+        let p = build(&connected(), View::Main, SliderParam::GameChat, None);
+        for slot in 0..4 {
+            assert!(p.hits.iter().any(|(_, t)| *t == HitTarget::EqPreset(slot)));
+        }
+        assert_eq!(format_eq(connected().eq), "Game");
+    }
+
+    #[test]
+    fn eq_graph_takes_no_input_when_unknown_or_on_an_unwritten_slot() {
+        let mut s = connected();
+        s.eq = None;
+        let p = build(&s, View::Main, SliderParam::GameChat, None);
+        assert!(p.eq_graph.is_none());
+        assert_eq!(format_eq(None), "--");
+
+        s.eq = Some(EqTable {
+            slot: 4,
+            bands: [0; 10],
+        });
+        let p = build(&s, View::Main, SliderParam::GameChat, None);
+        assert!(p.eq_graph.is_none(), "slot 4 was never written");
+        assert_eq!(format_eq(s.eq), "Slot 4");
     }
 
     #[test]

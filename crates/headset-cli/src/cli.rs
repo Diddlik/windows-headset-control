@@ -47,6 +47,8 @@ pub enum Command {
     Set(SetArgs),
     /// Show or change noise cancellation. With no options, only reads.
     Noise(NoiseArgs),
+    /// Show the audio EQ, or switch preset / set its bands. With no options, only reads.
+    Eq(EqArgs),
     /// Read or write a parameter by its raw identifier.
     Param(ParamArgs),
     /// Print decoded events as the headset pushes them.
@@ -111,6 +113,24 @@ pub struct NoiseArgs {
     /// ANC strength, 1-4. Ambient has no level. Omitted leaves it alone.
     #[arg(long, value_parser = parse_value)]
     pub level: Option<u8>,
+}
+
+/// With `--slot` alone the preset is made active with the bands it holds;
+/// `--bands` replaces them as well. Bands are read from the device when omitted.
+#[derive(Args, Debug)]
+pub struct EqArgs {
+    /// Preset to make active: 0 standard, 1 game, 2 movie, 3 music.
+    #[arg(long, value_parser = parse_value)]
+    pub slot: Option<u8>,
+
+    /// Ten gains in dB, -6..=6, 31 Hz to 16 kHz, comma-separated. Needs --slot.
+    #[arg(
+        long,
+        value_delimiter = ',',
+        allow_negative_numbers = true,
+        requires = "slot"
+    )]
+    pub bands: Option<Vec<i8>>,
 }
 
 #[derive(Args, Debug)]

@@ -16,7 +16,8 @@ use headset_device::{
     resolve_control_device, ControlSession, DeviceError, HidBackend, WIRED_PRODUCT_ID,
 };
 use headset_protocol::{
-    encode_noise_write, encode_read, encode_write, NoiseControl, Param, ResultCode,
+    encode_eq_writes, encode_noise_write, encode_read, encode_write, slot_is_active, EqTable,
+    NoiseControl, Param, ResultCode, EQ_SLOT, EQ_TABLE, READ_SLOTS, WRITE_SLOTS,
 };
 
 use crate::state::HeadsetState;
@@ -62,6 +63,10 @@ pub enum Command {
     /// Which function the headset's wheel drives; a value of
     /// `state::WHEEL_FUNCTIONS`.
     SetWheel(u8),
+    /// Make an EQ slot active with the bands it already holds.
+    SelectEq(u8),
+    /// Store these bands in their slot and make it active.
+    SetEq(EqTable),
     Refresh,
     Shutdown,
 }
@@ -267,7 +272,61 @@ fn refresh_all(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), D
     ] {
         read_into(s, p, state)?;
     }
+    // The EQ comes last and alone may fail: a missing answer here must not
+    // take the battery and everything above off the screen with it.
+    match read_eq(s, state) {
+        Err(e) if is_fatal(&e) => Err(e),
+        Err(e) => {
+            tracing::debug!("eq read failed: {e}");
+            state.eq = None;
+            Ok(())
+        }
+        Ok(()) => Ok(()),
+    }
+}
+
+/// The slot's `0x60` entry, as the EQ write must send it back.
+fn read_eq_entry(s: &mut ControlSession, slot: u8) -> Result<Vec<u8>, DeviceError> {
+    let req = encode_read(EQ_SLOT, Some(slot)).expect("allowlisted");
+    Ok(s.exchange(&req, EQ_SLOT, false)?.payload)
+}
+
+fn read_eq_table(s: &mut ControlSession, slot: u8) -> Result<Option<EqTable>, DeviceError> {
+    let req = encode_read(EQ_TABLE, Some(slot)).expect("allowlisted");
+    let frame = s.exchange(&req, EQ_TABLE, false)?;
+    Ok(EqTable::from_payload(&frame.payload).filter(|t| t.slot == slot))
+}
+
+/// Finds the active slot through `0x60` byte 3, then reads its bands.
+fn read_eq(s: &mut ControlSession, state: &mut HeadsetState) -> Result<(), DeviceError> {
+    state.eq = None;
+    for slot in READ_SLOTS {
+        let entry = read_eq_entry(s, slot)?;
+        if entry.first() == Some(&slot) && slot_is_active(&entry) == Some(true) {
+            state.eq = read_eq_table(s, slot)?;
+            break;
+        }
+    }
     Ok(())
+}
+
+/// The five-write sequence of `headset_protocol::eq`, then a read-back.
+fn write_eq(
+    s: &mut ControlSession,
+    table: EqTable,
+    state: &mut HeadsetState,
+) -> Result<(), DeviceError> {
+    if !WRITE_SLOTS.contains(&table.slot) {
+        return Ok(());
+    }
+    let entry = read_eq_entry(s, table.slot)?;
+    let writes = encode_eq_writes(table, &entry)
+        .map_err(|e| DeviceError::ProtocolMismatch(e.to_string()))?;
+    for (param, req) in writes {
+        let ack = s.exchange(&req, param, true)?;
+        reject_unless_ok(&ack)?;
+    }
+    read_eq(s, state)
 }
 
 fn apply(
@@ -304,6 +363,16 @@ fn apply(
             reject_unless_ok(&ack)?;
             read_into(s, Param::SliderFunction, state)
         }
+        Command::SelectEq(slot) => {
+            if !WRITE_SLOTS.contains(&slot) {
+                return Ok(());
+            }
+            match read_eq_table(s, slot)? {
+                Some(t) => write_eq(s, t, state),
+                None => Ok(()),
+            }
+        }
+        Command::SetEq(table) => write_eq(s, table, state),
         Command::SetNoise(want) => {
             // No preamble was ever observed for this parameter, unlike
             // sidetone's 0x18. The vendor software's read before the write is
@@ -426,6 +495,67 @@ mod tests {
             resolve_control_device(&b).unwrap().product_id,
             WIRED_PRODUCT_ID
         );
+    }
+
+    #[test]
+    fn the_active_eq_slot_is_found_through_0x60_and_its_bands_read() {
+        let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
+        let info = resolve_control_device(&b).unwrap();
+        for r in [
+            response(Param::LinkState.id(), false, &[0x01, 0x00]),
+            response(Param::Battery.id(), false, &[49]),
+            response(Param::Sidetone.id(), false, &[7]),
+            response(Param::GameChatBalance.id(), false, &[10]),
+            response(Param::MicMute.id(), false, &[0]),
+            response(Param::NoiseCancellation.id(), false, &[0x01, 0x03]),
+            response(Param::Charging.id(), false, &[0x00]),
+            response(Param::SliderFunction.id(), false, &[0x00]),
+            response(EQ_SLOT, false, &[0x00, 0x00, 0x01, 0x00, 0x00, 0x00]),
+            response(EQ_SLOT, false, &[0x01, 0x01, 0x01, 0x01, 0x01, 0x01]),
+            response(
+                EQ_TABLE,
+                false,
+                &[
+                    0x01, 0x02, 0x02, 0x00, 0x00, 0x01, 0x01, 0x02, 0x03, 0x03, 0x03,
+                ],
+            ),
+        ] {
+            b.push_read(&info.id, r);
+        }
+        let last = run_to_completion(&b).pop().unwrap();
+        assert_eq!(
+            last.eq,
+            Some(EqTable {
+                slot: 1,
+                bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3]
+            })
+        );
+    }
+
+    #[test]
+    fn an_eq_write_is_the_observed_five_frames() {
+        let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
+        let info = resolve_control_device(&b).unwrap();
+        let table = EqTable {
+            slot: 2,
+            bands: [3, 3, 3, -1, -4, -4, 2, 3, 3, 3],
+        };
+        for r in [
+            response(EQ_SLOT, false, &[0x02, 0x03, 0x01, 0x00, 0x03, 0x00]),
+            response(0x61, true, &[0x00]),
+            response(EQ_TABLE, true, &[0x00]),
+            response(EQ_SLOT, true, &[0x00]),
+            response(0x61, true, &[0x00]),
+            response(0x6B, true, &[0x00]),
+        ] {
+            b.push_read(&info.id, r);
+        }
+        let mut s = ControlSession::open(&b).unwrap();
+        let mut state = HeadsetState::default();
+        // The read-back finds nothing more queued; only the writes matter here.
+        let _ = apply(&mut s, Command::SetEq(table), &mut state);
+        let params: Vec<u8> = b.writes().iter().map(|w| w[10]).collect();
+        assert_eq!(params, vec![0x60, 0xE1, 0x95, 0xE0, 0xE1, 0xEB, 0x60]);
     }
 
     #[test]

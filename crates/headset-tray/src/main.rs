@@ -249,6 +249,10 @@ fn run_render_panel() {
         product_id: Some(headset_tray::state::PC_DONGLE),
         charging: Some(false),
         wheel: Some(0x00),
+        eq: Some(headset_protocol::EqTable {
+            slot: 1,
+            bands: [2, 2, 0, 0, 1, 1, 2, 3, 3, 3],
+        }),
     };
 
     let mut cases: Vec<(&str, HeadsetState, View, SliderParam)> = Vec::new();
@@ -304,6 +308,7 @@ fn run_render_panel() {
         product_id: base.product_id,
         charging: None,
         wheel: None,
+        eq: None,
         warn_vendor_software: false,
         dongle_silent: true,
     };

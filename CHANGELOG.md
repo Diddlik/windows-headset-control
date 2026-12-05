@@ -4,6 +4,18 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Audio equalizer** (`headsetctl eq`). The ten bands live on the headset in nine slots
+  (`0x15`); `0x60` marks the active one. `eq` lists them, `eq --slot N` makes one of the
+  four vendor presets active, and `--bands` replaces its gains (-6..=6 dB). A write is the
+  five-frame sequence the vendor software sent for every switch and band change.
+- **Equalizer in the panel**: the four presets as a segment row, and the active preset's
+  bands as a graph whose points drag. A failed EQ read leaves the other readings alone.
+  The sequence was captured over the cable and is sent the same way through the dongle.
+
 ## [0.2.0-alpha.6] - 2026-12-05
 
 ### Added

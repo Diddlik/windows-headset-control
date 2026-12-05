@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 # Matches the toolchain pinned in rust-toolchain.toml, which is what CI builds
 # and tests with. Not an independently verified floor: no job builds against an
@@ -72,6 +72,8 @@ windows = { version = "0.58", features = [
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Registry",
+    # The control pipe for the OpenDeckN3 plugin.
+    "Win32_System_Pipes",
     # The update check and the installer checksum.
     "Win32_Networking_WinHttp",
     "Win32_Security_Cryptography",

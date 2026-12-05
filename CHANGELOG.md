@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-05
+
+### Added
+
+- **Stream deck control.** The tray now answers on the local pipe
+  `\\.\pipe\HeadsetTray.Control`: one JSON request per connection, the state as one JSON
+  line back. Other programs on the PC can toggle the mic mute, step noise control, move the
+  game/chat balance and mic monitoring, and pick the EQ preset, and read the battery and
+  the values. The new OpenDeckN3 plugin "Headset" uses it for keys and dials. Remote
+  clients are refused. See `docs/control-pipe.md`.
+- **More hotkeys.** Ctrl+Alt+G and Ctrl+Alt+C move the game/chat balance toward game and
+  toward chat, Ctrl+Alt+P selects the next EQ preset. Letters whose AltGr combination types
+  a character on a German keyboard (E, Q) are left alone.
+
 ## [0.3.0] - 2026-12-05
 
 The first stable release of this fork: everything from the 0.3.0 betas, plus the

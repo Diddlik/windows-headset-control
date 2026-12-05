@@ -54,6 +54,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 // Not part of any public API: these are the tray's own window plumbing, and
 // several are `unsafe` in ways only this module's call sites can uphold.
 pub(crate) mod audio;
+pub(crate) mod control;
 pub(crate) mod dpi;
 pub(crate) mod osd;
 pub(crate) mod panel;
@@ -148,10 +149,19 @@ const TOGGLES: [HitTarget; 7] = [
 const SIDETONE_MAX: u8 = 15;
 const GAMECHAT_MAX: u8 = 20;
 
-/// Global hotkey ids, and the letter each sits on with Ctrl+Alt.
-const HOTKEY_MUTE: i32 = 1;
-const HOTKEY_NOISE: i32 = 2;
-const HOTKEYS: [(i32, u8); 2] = [(HOTKEY_MUTE, b'M'), (HOTKEY_NOISE, b'N')];
+/// Global hotkeys: id, the letter each sits on with Ctrl+Alt, and what it
+/// does. Letters whose AltGr combination types a character on common layouts
+/// (E, Q on German) are avoided: Ctrl+Alt is AltGr there.
+const HOTKEYS: [(i32, u8, crate::control::Action); 5] = {
+    use crate::control::{Action, Change};
+    [
+        (1, b'M', Action::MicMute),
+        (2, b'N', Action::Noise(None)),
+        (3, b'G', Action::GameChat(Change::By(-2))),
+        (4, b'C', Action::GameChat(Change::By(2))),
+        (5, b'P', Action::Eq(Change::By(1))),
+    ]
+};
 
 /// Timer that debounces the output switch.
 const ID_OUTPUT_TIMER: usize = 1;
@@ -474,6 +484,7 @@ pub fn run_ui_with<F: FnOnce(isize)>(
         if crate::settings::hotkeys() {
             with_ctx(|ctx| set_hotkeys(ctx, true));
         }
+        control::serve(hwnd.0 as isize);
 
         on_window(hwnd.0 as isize);
 
@@ -728,12 +739,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_ctx(hide_panel);
             LRESULT(0)
         }
-        WM_HOTKEY => {
-            with_ctx(|ctx| match wp.0 as i32 {
-                HOTKEY_MUTE => toggle_os_mute(ctx),
-                HOTKEY_NOISE => cycle_noise(ctx),
-                _ => {}
+        control::WM_CONTROL => {
+            // Owned by this message: the pipe thread gave it up on posting.
+            let call = Box::from_raw(lp.0 as *mut control::Call);
+            let out = with_ctx(|ctx| {
+                let error = run_control(ctx, call.action).err();
+                crate::control::reply(&shown_state(ctx), error)
+            })
+            .unwrap_or_else(|| {
+                crate::control::reply(&HeadsetState::default(), Some("the tray is busy"))
             });
+            let _ = call.reply.send(out);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            if let Some((_, _, action)) = HOTKEYS.iter().find(|(id, _, _)| *id == wp.0 as i32) {
+                with_ctx(|ctx| {
+                    let _ = run_control(ctx, *action);
+                });
+            }
             LRESULT(0)
         }
         WM_COMMAND => {
@@ -748,7 +772,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY if panel::tag(hwnd) != panel::TAG_PANEL => {
             CTX.with(|c| {
                 if let Some(ctx) = c.borrow_mut().take() {
-                    for (id, _) in HOTKEYS {
+                    for (id, _, _) in HOTKEYS {
                         let _ = UnregisterHotKey(hwnd, id);
                     }
                     let _ = Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
@@ -1000,7 +1024,7 @@ fn check_battery(ctx: &mut Ctx) {
 fn set_hotkeys(ctx: &Ctx, on: bool) {
     let hwnd = ctx.nid.hWnd;
     let mut taken = Vec::new();
-    for (id, key) in HOTKEYS {
+    for (id, key, _) in HOTKEYS {
         unsafe {
             if on {
                 if RegisterHotKey(
@@ -1038,6 +1062,52 @@ fn toggle_os_mute(ctx: &mut Ctx) {
             redraw_panel(ctx);
         }
     }
+}
+
+/// Carries out a control-pipe request, the way the panel would. The error
+/// says why nothing was sent.
+fn run_control(ctx: &mut Ctx, action: crate::control::Action) -> Result<(), &'static str> {
+    use crate::control::{Action, Change};
+    let s = shown_state(ctx);
+    if !matches!(action, Action::State | Action::MicMute) && s.connected != Some(true) {
+        return Err("the headset is not connected");
+    }
+    // A relative change needs the current value; an absolute one does not,
+    // which matters for sidetone on headsets that never report it.
+    let slider = |v: Option<u8>, max: Option<u8>, c: Change| match (v, max, c) {
+        (Some(v), Some(max), c) => Some(c.apply(v, max)),
+        (None, Some(max), Change::To(_)) => Some(c.apply(0, max)),
+        _ => None,
+    };
+    match action {
+        Action::State => {}
+        Action::MicMute => toggle_os_mute(ctx),
+        Action::Noise(_) if s.noise.is_none() => return Err("no noise control"),
+        Action::Noise(None) => cycle_noise(ctx),
+        Action::Noise(Some(mode)) => set_noise_mode(ctx, mode),
+        Action::GameChat(c) => {
+            let v = slider(s.game_chat, s.caps.game_chat.map(|l| l.max), c);
+            send_slider(ctx, SliderParam::GameChat, v.ok_or("no game/chat balance")?);
+        }
+        Action::Sidetone(c) => {
+            let v = slider(s.sidetone, s.caps.sidetone.map(|l| l.max), c);
+            send_slider(ctx, SliderParam::Sidetone, v.ok_or("no mic monitoring")?);
+        }
+        Action::Eq(c) => {
+            let count = s.caps.eq.as_ref().map_or(0, |e| e.presets.len()) as i32;
+            if count == 0 {
+                return Err("no equalizer");
+            }
+            let current = s.eq.map_or(0, |t| i32::from(t.slot)).min(count - 1);
+            let slot = match c {
+                Change::By(d) => (current + d).rem_euclid(count),
+                Change::To(v) if i32::from(v) < count => i32::from(v),
+                Change::To(_) => return Err("no such equalizer preset"),
+            };
+            let _ = ctx.commands.send(Command::SelectEq(slot as u8));
+        }
+    }
+    Ok(())
 }
 
 /// Steps the noise mode: off, ANC, ambient. Does nothing while the current

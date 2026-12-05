@@ -1726,7 +1726,7 @@ fn settings_body(b: &mut Builder, state: &HeadsetState, y: &mut f32) {
             },
             Row {
                 title: "Global hotkeys",
-                desc: "Ctrl+Alt+M mic mute · Ctrl+Alt+N noise control.",
+                desc: "Ctrl+Alt + M mute · N noise · G/C balance · P EQ.",
                 target: HitTarget::ToggleHotkeys,
                 on: crate::settings_hotkeys(),
                 problem: None,

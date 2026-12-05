@@ -123,7 +123,7 @@ description, for example why switching the output failed.
 | Start on Windows startup | Launch the tray app when you sign in. | |
 | Display Synapse warning | Warn when Synapse may override settings. | |
 | Low battery warning | Notify once at 15% battery. | |
-| Global hotkeys | Ctrl+Alt+M mic mute, Ctrl+Alt+N noise. | Shows a problem if another app holds the key |
+| Global hotkeys | Ctrl+Alt+M mic mute, +N noise, +G/+C game/chat, +P next EQ preset. | Shows a problem if another app holds the key |
 | Switch output when off | Move Windows sound elsewhere, and back. | Followed by a device row **Play through ›** |
 | Split game and chat | Calls use the chat channel. | When on: device rows **Game channel ›** and **Chat channel ›** |
 | Headset wheel | What the wheel on the headset adjusts | Five segments: Game/Chat, BT volume, Step scaling, Mic monitor, Off. PC model through the dongle only |

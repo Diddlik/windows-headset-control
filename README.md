@@ -107,9 +107,21 @@ The tray icon carries a small **battery bar**, red at 15% or below, and you get 
 notification when it gets there (turn that off under **Low battery warning**). Nothing is
 drawn while the level is unknown.
 
-**Global hotkeys** are off until you turn them on in settings: **Ctrl+Alt+M** toggles the
-Windows mic mute, **Ctrl+Alt+N** steps noise control through off, ANC, and ambient. If
-another program already holds a combination, you're told which one.
+**Global hotkeys** are off until you turn them on in settings:
+
+| Keys | Does |
+| --- | --- |
+| Ctrl+Alt+M | Toggles the Windows mic mute |
+| Ctrl+Alt+N | Steps noise control through off, ANC, and ambient |
+| Ctrl+Alt+G / Ctrl+Alt+C | Moves the game/chat balance toward game / toward chat |
+| Ctrl+Alt+P | Next EQ preset |
+
+If another program already holds a combination, you're told which one.
+
+**Stream deck.** The [OpenDeckN3](https://github.com/Diddlik/OpenDeckN3) plugin "Headset"
+puts the same controls on keys and dials, and shows the battery, the mute, and the values
+on the deck. It talks to this app over a local pipe; see
+[docs/control-pipe.md](docs/control-pipe.md).
 
 Right-click the icon for Refresh and Exit. The gear opens settings: start with Windows, and
 whether to warn you when Synapse is running (it can fight this app for the same settings).

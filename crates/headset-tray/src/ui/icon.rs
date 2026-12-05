@@ -318,6 +318,37 @@ pub fn icon_pixels(n: usize) -> Vec<u32> {
     px
 }
 
+/// Low-battery colour for the bar: the same red the panel uses for a muted mic.
+const BAR_LOW: u32 = 0xFF_E5484D;
+
+/// Draws a battery bar along the bottom of an `n` x `n` icon.
+///
+/// A dark track the full width with a fill proportional to `percent`, red at or
+/// below [`crate::state::LOW_BATTERY`]. Only the bitmap changes; an unknown
+/// battery gets no bar at all rather than an empty one, which would read as 0 %.
+pub fn with_battery(mut px: Vec<u32>, n: usize, percent: Option<u8>) -> Vec<u32> {
+    let Some(p) = percent else { return px };
+    let p = usize::from(p.min(100));
+    let h = (n / 6).max(3);
+    let fill_w = (n * p).div_ceil(100).max(1);
+    let fill = if p <= usize::from(crate::state::LOW_BATTERY) {
+        BAR_LOW
+    } else {
+        FILL
+    };
+    for y in n - h..n {
+        for x in 0..n {
+            let inner = y > n - h && y < n - 1 && x > 0 && x < n - 1;
+            px[y * n + x] = if inner && x <= fill_w.min(n - 2) {
+                fill
+            } else {
+                OUTLINE
+            };
+        }
+    }
+    px
+}
+
 /// Sizes Windows asks for: taskbar and tray, Start menu, and Explorer's larger
 /// views. 256 costs about 256 KB uncompressed and is what keeps the largest
 /// views sharp.
@@ -392,6 +423,25 @@ mod tests {
 
     fn alpha(p: u32) -> u8 {
         (p >> 24) as u8
+    }
+
+    #[test]
+    fn the_battery_bar_tracks_the_level() {
+        const N: usize = 32;
+        let base = icon_pixels(N);
+        assert_eq!(
+            with_battery(base.clone(), N, None),
+            base,
+            "unknown draws nothing"
+        );
+        let row = N - 2;
+        let lit = |p: &[u32]| (0..N).filter(|x| p[row * N + x] != OUTLINE).count();
+        let full = with_battery(base.clone(), N, Some(100));
+        let half = with_battery(base.clone(), N, Some(50));
+        assert!(lit(&full) > lit(&half) && lit(&half) > 0);
+        let low = with_battery(base, N, Some(10));
+        assert_eq!(low[row * N + 1], BAR_LOW, "a low battery is red");
+        assert_eq!(full[row * N + 1], FILL);
     }
 
     #[test]

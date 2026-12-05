@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Low battery warning.** One notification when the battery reaches 15%, re-armed only
+  once it is back at 20%, so a reading that wobbles around the line does not repeat it.
+  On by default; a settings row turns it off.
+- **Battery bar on the tray icon**, red at 15% or below. Drawn only while the level is
+  known: an empty bar would read as 0%.
+- **Global hotkeys**, off by default because they take the combination from every other
+  program: Ctrl+Alt+M toggles the Windows mic mute, Ctrl+Alt+N steps noise control through
+  off, ANC, and ambient. A combination already held elsewhere is reported, not retried.
+
 ## [0.2.0-alpha.4] - 2026-09-18
 
 ### Fixed

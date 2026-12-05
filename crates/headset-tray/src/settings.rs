@@ -37,6 +37,8 @@ const OUTPUT_SWITCH_VALUE: &str = "SwitchOutputWhenOff";
 const SPLIT_VALUE: &str = "SplitGameAndChat";
 const RESTORE_OUTPUT_VALUE: &str = "RestoreOutputId";
 const OUTPUT_ISSUE_VALUE: &str = "LastOutputIssue";
+const LOW_BATTERY_VALUE: &str = "WarnLowBattery";
+const HOTKEYS_VALUE: &str = "GlobalHotkeys";
 
 /// Where Windows keeps the user's light-or-dark preference for applications.
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -240,6 +242,26 @@ pub fn show_synapse_warning() -> bool {
 
 pub fn set_show_synapse_warning(enabled: bool) -> bool {
     set_dword(APP_KEY, SYNAPSE_WARNING_VALUE, u32::from(enabled))
+}
+
+/// Whether to raise a notification when the battery runs low. Defaults to on,
+/// for the same reason the Synapse warning does: the informative default.
+pub fn warn_low_battery() -> bool {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, LOW_BATTERY_VALUE) != Some(0)
+}
+
+pub fn set_warn_low_battery(enabled: bool) -> bool {
+    set_dword(APP_KEY, LOW_BATTERY_VALUE, u32::from(enabled))
+}
+
+/// Whether the global hotkeys are registered. Defaults to **off**: a global
+/// hotkey takes its key combination away from every other program.
+pub fn hotkeys() -> bool {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, HOTKEYS_VALUE) == Some(1)
+}
+
+pub fn set_hotkeys(enabled: bool) -> bool {
+    set_dword(APP_KEY, HOTKEYS_VALUE, u32::from(enabled))
 }
 
 /// Whether to move Windows' sound elsewhere while the headset is powered down.

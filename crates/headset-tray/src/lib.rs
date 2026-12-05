@@ -52,6 +52,16 @@ pub fn settings_show_warning() -> bool {
 }
 
 #[cfg(windows)]
+pub fn settings_warn_low_battery() -> bool {
+    settings::warn_low_battery()
+}
+
+#[cfg(windows)]
+pub fn settings_hotkeys() -> bool {
+    settings::hotkeys()
+}
+
+#[cfg(windows)]
 pub fn settings_switch_output() -> bool {
     settings::switch_output_when_off()
 }
@@ -109,6 +119,16 @@ pub fn settings_show_warning() -> bool {
 
 #[cfg(not(windows))]
 pub fn warn_vendor_software() -> bool {
+    false
+}
+
+#[cfg(not(windows))]
+pub fn settings_warn_low_battery() -> bool {
+    true
+}
+
+#[cfg(not(windows))]
+pub fn settings_hotkeys() -> bool {
     false
 }
 

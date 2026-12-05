@@ -65,6 +65,14 @@ number. Losing the wireless link clears the readings rather than leaving stale o
 after every change, the tray asks the headset what it actually holds — so if it disagrees
 with what you asked for, you see the truth.
 
+The tray icon carries a small **battery bar**, red at 15% or below, and you get one
+notification when it gets there (turn that off under **Low battery warning**). Nothing is
+drawn while the level is unknown.
+
+**Global hotkeys** are off until you turn them on in settings: **Ctrl+Alt+M** toggles the
+Windows mic mute, **Ctrl+Alt+N** steps noise control through off, ANC, and ambient. If
+another program already holds a combination, you're told which one.
+
 Right-click the icon for Refresh and Exit. The gear opens settings: start with Windows, and
 whether to warn you when Synapse is running (it can fight this app for the same settings).
 

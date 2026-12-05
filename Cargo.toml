@@ -89,6 +89,9 @@ windows = { version = "0.58", features = [
     # High contrast detection, so the panel does not keep drawing its own
     # low-contrast greys at users who chose high contrast to escape them.
     "Win32_UI_Accessibility",
+    # RegisterHotKey, for the opt-in global hotkeys. A feature of the pinned
+    # 0.58, not a crate.
+    "Win32_UI_Input_KeyboardAndMouse",
 ] }
 
 [profile.release]

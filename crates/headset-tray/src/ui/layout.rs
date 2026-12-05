@@ -111,6 +111,10 @@ pub enum HitTarget {
     Refresh,
     ToggleStartup,
     ToggleWarning,
+    /// Turns the low-battery notification on or off.
+    ToggleLowBattery,
+    /// Registers or releases the global hotkeys.
+    ToggleHotkeys,
     /// Turns the power-off output switch on or off.
     ToggleOutputSwitch,
     /// Turns the game/chat split on or off.
@@ -1049,6 +1053,24 @@ fn settings_body(b: &mut Builder, _state: &HeadsetState, y: &mut f32) {
         "Warn when Synapse may override settings.",
         HitTarget::ToggleWarning,
         crate::settings_show_warning(),
+        None,
+    );
+    toggle_row(
+        b,
+        y,
+        "Low battery warning",
+        "Notify once at 15% battery.",
+        HitTarget::ToggleLowBattery,
+        crate::settings_warn_low_battery(),
+        None,
+    );
+    toggle_row(
+        b,
+        y,
+        "Global hotkeys",
+        "Ctrl+Alt+M mic mute, Ctrl+Alt+N noise.",
+        HitTarget::ToggleHotkeys,
+        crate::settings_hotkeys(),
         None,
     );
     toggle_row(
@@ -2068,6 +2090,8 @@ mod tests {
         for want in [
             HitTarget::ToggleStartup,
             HitTarget::ToggleWarning,
+            HitTarget::ToggleLowBattery,
+            HitTarget::ToggleHotkeys,
             HitTarget::Back,
         ] {
             assert!(p.hits.iter().any(|(_, t)| *t == want), "{want:?} missing");

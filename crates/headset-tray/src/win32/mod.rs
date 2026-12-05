@@ -32,6 +32,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    RegisterHotKey, UnregisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+};
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_GUID, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD,
     NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_SELECT, NOTIFYICONDATAW, NOTIFYICON_VERSION_4,
@@ -42,8 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON, ICONINFO, IDC_ARROW,
     MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WINDOW_EX_STYLE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
+    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 // Not part of any public API: these are the tray's own window plumbing, and
@@ -91,6 +95,11 @@ const ID_GAMECHAT_BASE: usize = 200;
 
 const SIDETONE_MAX: u8 = 15;
 const GAMECHAT_MAX: u8 = 20;
+
+/// Global hotkey ids, and the letter each sits on with Ctrl+Alt.
+const HOTKEY_MUTE: i32 = 1;
+const HOTKEY_NOISE: i32 = 2;
+const HOTKEYS: [(i32, u8); 2] = [(HOTKEY_MUTE, b'M'), (HOTKEY_NOISE, b'N')];
 
 /// Timer that debounces the output switch.
 const ID_OUTPUT_TIMER: usize = 1;
@@ -150,6 +159,11 @@ struct Ctx {
     /// Endpoint ids in the order the picker last drew them, so a click resolves
     /// against that paint rather than a re-enumeration that may have shifted.
     output_ids: Vec<String>,
+    /// The battery level the icon was last drawn with, so the icon is only
+    /// rebuilt when the bar would actually change.
+    icon_battery: Option<u8>,
+    /// Whether the low-battery warning for the current discharge was shown.
+    low_battery_warned: bool,
 }
 
 thread_local! {
@@ -320,7 +334,7 @@ pub fn run_ui_with<F: FnOnce(isize)>(
             std::sync::atomic::Ordering::Relaxed,
         );
 
-        let icon = build_icon()?;
+        let icon = build_icon(None)?;
         let mut nid = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,
@@ -370,8 +384,13 @@ pub fn run_ui_with<F: FnOnce(isize)>(
                 link: None,
                 restore_attempts: 0,
                 output_ids: Vec::new(),
+                icon_battery: None,
+                low_battery_warned: false,
             })
         });
+        if crate::settings::hotkeys() {
+            with_ctx(|ctx| set_hotkeys(ctx, true));
+        }
 
         on_window(hwnd.0 as isize);
 
@@ -477,12 +496,22 @@ fn set_icon_version(nid: &NOTIFYICONDATAW) {
 }
 
 fn refresh_tray(ctx: &mut Ctx) {
-    let tip = ctx
+    let (tip, battery) = ctx
         .state
         .lock()
-        .map(|s| s.tooltip())
-        .unwrap_or_else(|_| "BlackShark V3 Pro".into());
+        .map(|s| (s.tooltip(), s.battery))
+        .unwrap_or_else(|_| ("BlackShark V3 Pro".into(), None));
     write_tip(&mut ctx.nid, &tip);
+    if battery != ctx.icon_battery {
+        if let Ok(icon) = unsafe { build_icon(battery) } {
+            unsafe {
+                let _ = DestroyIcon(ctx.icon);
+            }
+            ctx.icon = icon;
+            ctx.nid.hIcon = icon;
+            ctx.icon_battery = battery;
+        }
+    }
     unsafe {
         let _ = Shell_NotifyIconW(NIM_MODIFY, &ctx.nid);
     }
@@ -540,6 +569,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     ctx.pending_noise = None;
                     ctx.pending_slider = None;
                     note_link_change(hwnd, ctx);
+                    check_battery(ctx);
                     refresh_tray(ctx);
                     if ctx.panel_visible {
                         redraw_panel(ctx);
@@ -576,6 +606,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             with_ctx(hide_panel);
             LRESULT(0)
         }
+        WM_HOTKEY => {
+            with_ctx(|ctx| match wp.0 as i32 {
+                HOTKEY_MUTE => toggle_os_mute(ctx),
+                HOTKEY_NOISE => cycle_noise(ctx),
+                _ => {}
+            });
+            LRESULT(0)
+        }
         WM_COMMAND => {
             let id = wp.0 & 0xFFFF;
             with_ctx(|ctx| on_command(id, ctx));
@@ -588,6 +626,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_DESTROY if panel::tag(hwnd) != panel::TAG_PANEL => {
             CTX.with(|c| {
                 if let Some(ctx) = c.borrow_mut().take() {
+                    for (id, _) in HOTKEYS {
+                        let _ = UnregisterHotKey(hwnd, id);
+                    }
                     let _ = Shell_NotifyIconW(NIM_DELETE, &ctx.nid);
                     let _ = DestroyIcon(ctx.icon);
                     let _ = ctx.commands.send(Command::Shutdown);
@@ -814,6 +855,85 @@ fn report_output_issue(ctx: &Ctx, problem: Option<crate::output::Problem>) {
     }
 }
 
+/// Raises the low-battery balloon once per discharge, if the user wants it.
+fn check_battery(ctx: &mut Ctx) {
+    let battery = ctx.state.lock().ok().and_then(|s| s.battery);
+    if crate::state::low_battery_alert(&mut ctx.low_battery_warned, battery)
+        && crate::settings::warn_low_battery()
+    {
+        let body = format!(
+            "Battery at {}%. Charge the headset soon.",
+            battery.unwrap_or(0)
+        );
+        notify_balloon(ctx, "Headset battery low", &body);
+    }
+}
+
+/// Registers or releases the global hotkeys.
+///
+/// A combination another program already holds cannot be taken; the user is
+/// told which one, and the rest still work.
+fn set_hotkeys(ctx: &Ctx, on: bool) {
+    let hwnd = ctx.nid.hWnd;
+    let mut taken = Vec::new();
+    for (id, key) in HOTKEYS {
+        unsafe {
+            if on {
+                if RegisterHotKey(
+                    hwnd,
+                    id,
+                    MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
+                    u32::from(key),
+                )
+                .is_err()
+                {
+                    taken.push(format!("Ctrl+Alt+{}", key as char));
+                }
+            } else {
+                let _ = UnregisterHotKey(hwnd, id);
+            }
+        }
+    }
+    if !taken.is_empty() {
+        let body = format!("{} is already used by another program.", taken.join(", "));
+        tracing::warn!("hotkeys: {body}");
+        notify_balloon(ctx, "Headset hotkeys", &body);
+    }
+}
+
+/// Toggles the Windows side of the microphone mute. The headset's own switch
+/// is hardware and cannot be moved from here.
+fn toggle_os_mute(ctx: &mut Ctx) {
+    let current = get_mic_mute().unwrap_or(false);
+    if set_mic_mute(!current).is_ok() {
+        if let Ok(mut s) = ctx.state.lock() {
+            s.mic_mute_os = Some(!current);
+        }
+        refresh_tray(ctx);
+        if ctx.panel_visible {
+            redraw_panel(ctx);
+        }
+    }
+}
+
+/// Steps the noise mode: off, ANC, ambient. Does nothing while the current
+/// mode is unknown, for the same reason `send_noise` does.
+fn cycle_noise(ctx: &mut Ctx) {
+    let current = ctx.state.lock().ok().and_then(|s| s.noise);
+    let Some(next) = current.and_then(|n| crate::state::next_noise_mode(n.mode)) else {
+        return;
+    };
+    let want = NoiseControl {
+        mode: next,
+        ..current.expect("checked above")
+    };
+    let _ = ctx.commands.send(Command::SetNoise(want));
+    ctx.pending_noise = Some(want);
+    if ctx.panel_visible {
+        redraw_panel(ctx);
+    }
+}
+
 /// Shows a balloon from the tray icon.
 ///
 /// The panel is the wrong place for news: it is only on screen when the user
@@ -966,15 +1086,7 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
             ctx.param = ctx.param.other();
             redraw_panel(ctx);
         }
-        HitTarget::MutePill => {
-            let current = get_mic_mute().unwrap_or(false);
-            if set_mic_mute(!current).is_ok() {
-                if let Ok(mut s) = ctx.state.lock() {
-                    s.mic_mute_os = Some(!current);
-                }
-                redraw_panel(ctx);
-            }
-        }
+        HitTarget::MutePill => toggle_os_mute(ctx),
         HitTarget::SliderTrack => {
             if let Some(g) = ctx.track {
                 ctx.drag = Some(g.value_at(lx));
@@ -1011,6 +1123,19 @@ fn on_panel_press(ctx: &mut Ctx, x: f32, y: f32) {
                 if let Ok(mut s) = ctx.state.lock() {
                     s.warn_vendor_software = crate::warn_vendor_software();
                 }
+                redraw_panel(ctx);
+            }
+        }
+        HitTarget::ToggleLowBattery => {
+            let now = crate::settings::warn_low_battery();
+            if crate::settings::set_warn_low_battery(!now) {
+                redraw_panel(ctx);
+            }
+        }
+        HitTarget::ToggleHotkeys => {
+            let now = crate::settings::hotkeys();
+            if crate::settings::set_hotkeys(!now) {
+                set_hotkeys(ctx, !now);
                 redraw_panel(ctx);
             }
         }
@@ -1260,9 +1385,9 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
     let _ = ctx;
 }
 
-unsafe fn build_icon() -> windows::core::Result<HICON> {
+unsafe fn build_icon(battery: Option<u8>) -> windows::core::Result<HICON> {
     const N: usize = 32;
-    let pixels = crate::ui::icon::icon_pixels(N);
+    let pixels = crate::ui::icon::with_battery(crate::ui::icon::icon_pixels(N), N, battery);
 
     let color: HBITMAP = CreateBitmap(
         N as i32,

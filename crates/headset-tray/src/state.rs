@@ -5,7 +5,7 @@
 //! That is the whole point of the device-is-source-of-truth rule: a value we
 //! have not read, or that the device refused, must not render as a number.
 
-use headset_protocol::{NoiseControl, Param, ParamFrame};
+use headset_protocol::{NoiseControl, NoiseMode, Param, ParamFrame};
 
 /// The refusal byte. A named parameter answering with it means "unavailable",
 /// not the value 255.
@@ -14,6 +14,44 @@ const REFUSED: u8 = 0xFF;
 /// Shown before the device has been identified, and if its product string is
 /// missing. Deliberately generic rather than a guessed model number.
 const FALLBACK_NAME: &str = "Headset";
+
+/// At or below this the tray warns once.
+pub const LOW_BATTERY: u8 = 15;
+/// The warning re-arms only once the battery climbs back to this, so a reading
+/// that wobbles around the threshold does not raise one balloon per wobble.
+const LOW_BATTERY_REARM: u8 = 20;
+
+/// Whether to warn about the battery now. `warned` is whether the warning for
+/// the current discharge has already been shown.
+///
+/// An unknown battery (headset off, or a refused read) changes nothing: it is
+/// neither evidence of a low battery nor of a charged one.
+pub fn low_battery_alert(warned: &mut bool, battery: Option<u8>) -> bool {
+    match battery {
+        Some(b) if b <= LOW_BATTERY && !*warned => {
+            *warned = true;
+            true
+        }
+        Some(b) if b >= LOW_BATTERY_REARM => {
+            *warned = false;
+            false
+        }
+        _ => false,
+    }
+}
+
+/// The mode the noise hotkey moves to: off, ANC, ambient, and round again.
+///
+/// `None` for a mode byte nobody has identified: stepping "past" it would mean
+/// claiming to know where it sits in the cycle.
+pub fn next_noise_mode(mode: NoiseMode) -> Option<NoiseMode> {
+    match mode {
+        NoiseMode::Off => Some(NoiseMode::Anc),
+        NoiseMode::Anc => Some(NoiseMode::Ambient),
+        NoiseMode::Ambient => Some(NoiseMode::Off),
+        NoiseMode::Unrecognised(_) => None,
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeadsetState {
@@ -180,6 +218,39 @@ mod tests {
             role: Role::Response,
             payload: payload.to_vec(),
         }
+    }
+
+    #[test]
+    fn the_noise_hotkey_cycles_known_modes_only() {
+        let mut m = NoiseMode::Off;
+        for want in [NoiseMode::Anc, NoiseMode::Ambient, NoiseMode::Off] {
+            m = next_noise_mode(m).unwrap();
+            assert_eq!(m, want);
+        }
+        assert_eq!(next_noise_mode(NoiseMode::Unrecognised(0x33)), None);
+    }
+
+    #[test]
+    fn low_battery_warns_once_per_discharge() {
+        let mut warned = false;
+        assert!(!low_battery_alert(&mut warned, Some(40)));
+        assert!(low_battery_alert(&mut warned, Some(15)), "crossing warns");
+        assert!(!low_battery_alert(&mut warned, Some(14)), "only once");
+        assert!(
+            !low_battery_alert(&mut warned, Some(16)),
+            "wobble is not a recharge"
+        );
+        assert!(!low_battery_alert(&mut warned, Some(15)));
+        assert!(
+            !low_battery_alert(&mut warned, None),
+            "unknown changes nothing"
+        );
+        assert!(warned);
+        assert!(!low_battery_alert(&mut warned, Some(80)));
+        assert!(
+            low_battery_alert(&mut warned, Some(10)),
+            "re-armed by charging"
+        );
     }
 
     #[test]

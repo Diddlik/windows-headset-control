@@ -84,8 +84,9 @@ The header says how the headset is reached: `2.4 GHZ` through the dongle, `USB C
 when it is plugged into the PC. Plugging the cable in drops the wireless link, so the
 tray switches to the cable by itself and back to the dongle when you unplug it. On the
 PC variant the battery reads `CHARGING` while the cable is in, and settings offer
-**Headset wheel**: what the wheel on the headset adjusts (mix, mic monitoring, Bluetooth
-volume, or off). That setting is only offered through the dongle, the one path where it
+**Headset wheel**: what the wheel on the headset adjusts, with Synapse's choices: Standard
+(game/chat balance), the audio functions Bluetooth volume, step scaling and mic
+monitoring, or deactivated. That setting is only offered through the dongle, the one path where it
 was observed.
 
 <img src="docs/images/panel-noise.png" alt="Ambient mode selected, with the ANC level retained" width="300">

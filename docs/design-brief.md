@@ -126,7 +126,7 @@ description, for example why switching the output failed.
 | Global hotkeys | Ctrl+Alt+M mic mute, Ctrl+Alt+N noise. | Shows a problem if another app holds the key |
 | Switch output when off | Move Windows sound elsewhere, and back. | Followed by a device row **Play through ›** |
 | Split game and chat | Calls use the chat channel. | When on: device rows **Game channel ›** and **Chat channel ›** |
-| Headset wheel | What the wheel on the headset adjusts | Four segments `MIX` `MIC` `BT` `OFF`. PC model through the dongle only |
+| Headset wheel | What the wheel on the headset adjusts | Five segments: Game/Chat, BT volume, Step scaling, Mic monitor, Off. PC model through the dongle only |
 | Appearance | "Following Windows — dark" / "Dark theme" / "Light theme" | Three segments `AUTO` `DARK` `LIGHT` |
 
 UX weakness: this is a long flat list, mixing app behaviour, audio routing and a

@@ -1574,8 +1574,8 @@ export component MainWindow inherits Window {
                         HorizontalLayout {
                             alignment: start;
                             Segmented {
-                                width: 420px;
-                                items: ["Game/Chat", "Mic monitor", "BT volume", "Off"];
+                                width: 600px;
+                                items: ["Game/Chat", "BT volume", "Step scaling", "Mic monitor", "Off"];
                                 active: root.wheel-active;
                                 enabled: root.wheel-active >= 0;
                                 picked(i) => {

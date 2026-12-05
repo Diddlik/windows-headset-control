@@ -26,11 +26,17 @@ const REFUSED: u8 = 0xFF;
 /// sidetone level write.
 const SIDETONE_ENABLE: u8 = 0x18;
 
-/// Wheel functions as `(value of 0x6A, label)`, as captured on the PC dongle.
-/// `0x2F` was also written by the vendor software and is left out: which
-/// option produced it was not established.
-pub const WHEEL_FUNCTIONS: [(u8, &str); 4] =
-    [(0x00, "MIX"), (0x01, "MIC"), (0x03, "BT"), (0x02, "OFF")];
+/// Wheel functions as `(value of 0x6A, label)`, as captured on the PC dongle,
+/// in the vendor software's order: Standard (game/chat balance), the three
+/// audio functions, Deactivated. Each value was written by one selection in a
+/// capture that changed one option at a time.
+pub const WHEEL_FUNCTIONS: [(u8, &str); 5] = [
+    (0x00, "Game/Chat"),
+    (0x03, "BT volume"),
+    (0x02, "Step scaling"),
+    (0x01, "Mic monitor"),
+    (0x2F, "Off"),
+];
 
 const EQ_PRESETS: [&str; 4] = ["Standard", "Game", "Movie", "Music"];
 

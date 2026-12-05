@@ -276,12 +276,28 @@ lines up unambiguously is named:
 
 | value | function | evidence |
 | --- | --- | --- |
-| `0x00` | game/chat balance | read in every earlier session, while the wheel pushed `0x5C` |
-| `0x01` | mic monitoring | third selection |
-| `0x02` | off | last selection, and read back after reconnecting |
-| `0x03` | Bluetooth volume | first selection |
+A later capture changed one option at a time, in the vendor software's order, with
+about ten seconds between selections. One write came out per selection:
 
-`0x2F` stays unnamed. The tray offers only the four above, and only on the PC variant.
+```text
+Bluetooth volume  0xEA = 03
+step scaling      0xEA = 02
+mic monitoring    0xEA = 01
+deactivated       0xEA = 2f
+standard          0xEA = 00
+```
+
+| value | function | evidence |
+| --- | --- | --- |
+| `0x00` | standard: game/chat balance | both captures; the wheel then pushed `0x5C` |
+| `0x01` | mic monitoring | both captures |
+| `0x02` | step scaling | second capture; in the first it was the second selection |
+| `0x03` | Bluetooth volume | both captures, first selection |
+| `0x2F` | deactivated | second capture |
+
+The first capture's reading of `0x02` as "off" was wrong: its fourth selection wrote
+`0x2F`, and the extra `0x02` that followed was a further selection. The tray offers all
+five, only on the PC variant.
 
 **`0x2A` is charging.** Plugging the cable in pushed a `0x2A = 01` event through the
 dongle; read through the headset it returned `00` before the cable went in and after it

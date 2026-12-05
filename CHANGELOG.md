@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **The wheel's Off setting set step scaling instead.** A capture that changed one option
+  at a time showed `0x02` is step scaling and `0x2F` is deactivated. The wheel now offers
+  all five of Synapse's choices, named and ordered as Synapse has them: Game/Chat,
+  BT volume, Step scaling, Mic monitor, Off.
+
 ## [0.3.0-beta.3] - 2026-12-05
 
 ### Added

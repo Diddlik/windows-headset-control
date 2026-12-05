@@ -14,14 +14,15 @@ use headset_protocol::{EqTable, NoiseControl, NoiseMode};
 pub use headset_driver::WHEEL_FUNCTIONS;
 
 /// What a wheel function does, in the vendor software's terms: "Standard" is
-/// the game/chat balance, "Audio functions" are the mic monitoring and
-/// Bluetooth volume settings, "Deactivated" is off.
+/// the game/chat balance; the "audio functions" are Bluetooth volume, step
+/// scaling and mic monitoring; "Deactivated" is off.
 pub fn wheel_meaning(value: Option<u8>) -> &'static str {
     match value {
         Some(0x00) => "Standard: the wheel sets the game/chat balance.",
-        Some(0x01) => "Audio function: the wheel sets mic monitoring (sidetone).",
         Some(0x03) => "Audio function: the wheel sets the Bluetooth volume.",
-        Some(0x02) => "Deactivated: the wheel does nothing.",
+        Some(0x02) => "Audio function: the wheel sets step scaling.",
+        Some(0x01) => "Audio function: the wheel sets mic monitoring (sidetone).",
+        Some(0x2F) => "Deactivated: the wheel does nothing.",
         _ => "What the wheel on the ear cup adjusts.",
     }
 }

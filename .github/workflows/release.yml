@@ -1,8 +1,16 @@
 name: release
 
+# A pushed tag `v*` builds the setup executable and publishes it as a GitHub
+# release. Run it by hand (Actions > release > Run workflow) to rebuild the
+# installer of a tag that already has a release: the asset is replaced.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build, e.g. v0.3.0-beta.1"
+        required: true
 
 permissions:
   contents: write
@@ -10,8 +18,12 @@ permissions:
 jobs:
   release:
     runs-on: windows-2022
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
 
       - name: Install toolchain
         run: |
@@ -20,6 +32,16 @@ jobs:
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
+
+      - name: Check the tag matches the version
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' |
+            Select-Object -First 1).Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:TAG) { throw "tag $env:TAG does not match Cargo.toml version $version" }
+
+      - name: Test
+        run: cargo test --workspace
 
       - name: Build and package
         shell: pwsh
@@ -30,18 +52,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:TAG
           $asset = (Get-ChildItem dist\*-setup.exe | Select-Object -First 1).FullName
           if (-not $asset) { throw "no setup executable was produced" }
-          $notes = @"
-          Unsigned installer: Windows SmartScreen will warn. Choose **More info**, then **Run anyway**.
 
-          Installs for your user only - no administrator rights, no driver, no service.
-          See CHANGELOG.md for what changed.
-          "@
-          # Anything with a hyphen is a semver pre-release: -alpha, -beta, -rc.
-          if ($tag -match '-') {
-            gh release create $tag $asset --title $tag --notes $notes --prerelease
+          # The release notes: the fixed install hint, then this version's
+          # CHANGELOG section.
+          $version = $tag.TrimStart('v')
+          $lines = Get-Content CHANGELOG.md
+          $start = ($lines | Select-String -SimpleMatch "## [$version]" | Select-Object -First 1).LineNumber
+          $section = ''
+          if ($start) {
+            $rest = $lines[$start..($lines.Count - 1)]
+            $end = ($rest | Select-String -Pattern '^## \[' | Select-Object -First 1).LineNumber
+            if ($end) { $rest = $rest[0..($end - 2)] }
+            $section = ($rest -join "`n").Trim()
+          }
+          $notes = "Unsigned installer: Windows SmartScreen will warn. Choose **More info**, then **Run anyway**.`n`nInstalls for your user only - no administrator rights, no driver, no service.`n`n$section"
+          Set-Content -Path notes.md -Value $notes -Encoding utf8
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            # Already published (by hand, or an earlier run): replace the asset only.
+            gh release upload $tag $asset --clobber
+          } elseif ($tag -match '-') {
+            # Anything with a hyphen is a semver pre-release: -alpha, -beta, -rc.
+            gh release create $tag $asset --title $tag --notes-file notes.md --prerelease
           } else {
-            gh release create $tag $asset --title $tag --notes $notes
+            gh release create $tag $asset --title $tag --notes-file notes.md
           }

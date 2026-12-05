@@ -568,3 +568,58 @@ fn watch_explains_silence_rather_than_implying_a_fault() {
     let out = params::run_watch(&b, &args, false).unwrap();
     assert!(out.contains("pushes only when something changes"), "{out}");
 }
+
+#[test]
+fn eq_preset_writes_the_library_curve_into_slot_8() {
+    use headset_cli::cli::EqArgs;
+    use headset_protocol::{EQ_SLOT, EQ_TABLE, TRAY_SLOT};
+    let b = backend_with(vec![
+        response(0x61, true, &[0x00]),
+        response(EQ_TABLE, true, &[0x00]),
+        response(EQ_SLOT, true, &[0x00]),
+        response(0x61, true, &[0x00]),
+        response(0x6B, true, &[0x00]),
+        response(
+            EQ_TABLE,
+            false,
+            &[TRAY_SLOT, 0x82, 0x81, 0x81, 0x82, 3, 3, 0, 1, 2, 1],
+        ),
+        response(
+            EQ_SLOT,
+            false,
+            &[TRAY_SLOT, TRAY_SLOT, 0x01, 0x01, 0x0B, 0x00],
+        ),
+    ]);
+    let args = EqArgs {
+        library: false,
+        preset: Some("cs2".into()),
+        slot: None,
+        bands: None,
+    };
+    let out = params::run_eq(&b, &args, false).unwrap();
+    assert!(
+        out.contains("* slot 8   -2 -1 -1 -2 +3 +3 +0 +1 +2 +1"),
+        "{out}"
+    );
+    assert!(!out.contains("does not report"), "{out}");
+    let writes = b.writes();
+    let params: Vec<u8> = writes.iter().take(5).map(|w| w[10]).collect();
+    assert_eq!(params, vec![0xE1, 0x95, 0xE0, 0xE1, 0xEB]);
+    assert_eq!(&writes[2][13..19], &[8, 8, 1, 1, 0x0B, 0x00]);
+}
+
+#[test]
+fn eq_library_lists_without_touching_the_device() {
+    use headset_cli::cli::EqArgs;
+    let b = backend_with(vec![]);
+    let args = EqArgs {
+        library: true,
+        preset: None,
+        slot: None,
+        bands: None,
+    };
+    let out = params::run_eq(&b, &args, false).unwrap();
+    assert!(out.contains("battlefield6"), "{out}");
+    assert!(out.contains("+1 +1 +2 +2 +2 -1 -1 +2 +2 +2"), "{out}");
+    assert!(b.writes().is_empty());
+}

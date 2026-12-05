@@ -8,8 +8,9 @@ pub mod noise;
 pub mod param;
 
 pub use eq::{
-    encode_eq_writes, slot_is_active, EqTable, BANDS_HZ, BAND_DB_RANGE, EQ_SLOT, EQ_TABLE,
-    READ_SLOTS, WRITE_SLOTS,
+    encode_eq_writes, encode_profile_writes, library_preset, slot_is_active, EqTable,
+    LibraryPreset, BANDS_HZ, BAND_DB_RANGE, EQ_SLOT, EQ_TABLE, LIBRARY, PROFILE_SLOTS, READ_SLOTS,
+    TRAY_SLOT, WRITE_SLOTS,
 };
 pub use error::ProtocolError;
 pub use frame::{ControlFrame, CONTROL_PAYLOAD_LEN, CONTROL_REPORT_ID, CONTROL_REPORT_LEN};

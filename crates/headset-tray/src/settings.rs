@@ -39,6 +39,7 @@ const RESTORE_OUTPUT_VALUE: &str = "RestoreOutputId";
 const OUTPUT_ISSUE_VALUE: &str = "LastOutputIssue";
 const LOW_BATTERY_VALUE: &str = "WarnLowBattery";
 const HOTKEYS_VALUE: &str = "GlobalHotkeys";
+const GAME_PROFILES_VALUE: &str = "GameProfiles";
 
 /// Where Windows keeps the user's light-or-dark preference for applications.
 const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -262,6 +263,17 @@ pub fn hotkeys() -> bool {
 
 pub fn set_hotkeys(enabled: bool) -> bool {
     set_dword(APP_KEY, HOTKEYS_VALUE, u32::from(enabled))
+}
+
+/// Whether game profiles switch the EQ as programs start and stop. Defaults
+/// to **off**: it writes to the headset without being asked each time, and
+/// Synapse's own game profiles would fight it.
+pub fn game_profiles() -> bool {
+    read_dword(HKEY_CURRENT_USER, APP_KEY, GAME_PROFILES_VALUE) == Some(1)
+}
+
+pub fn set_game_profiles(enabled: bool) -> bool {
+    set_dword(APP_KEY, GAME_PROFILES_VALUE, u32::from(enabled))
 }
 
 /// Whether to move Windows' sound elsewhere while the headset is powered down.

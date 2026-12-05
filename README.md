@@ -127,6 +127,30 @@ on, pick a **Game channel** and a **Chat channel**, and whenever the headset pow
 ordinary sound goes to the first and your calls to the second. Leave it off and the tray
 won't touch which device your calls use.
 
+**Game profiles** switch the equalizer when a game starts, and back when it ends. Turn
+them on with **Game profiles** in the right-click menu; **Edit game profiles...** opens
+the list in Notepad. It starts with seven games already bound to their executables and
+the vendor's curve for each:
+
+```json
+{
+  "default": "Game",
+  "profiles": [
+    { "name": "Battlefield 6", "preset": "battlefield6", "processes": ["bf6.exe"] },
+    { "name": "My CS2", "preset": "cs2", "bands": [-2, -1, -1, -2, 3, 4, 1, 1, 2, 1],
+      "processes": ["cs2.exe"] },
+    { "name": "Game", "preset": "game" }
+  ]
+}
+```
+
+`preset` is a curve from `headsetctl eq --library`; `bands` (ten values, -6 to 6 dB,
+31 Hz to 16 kHz) replaces it with your own. The first profile whose program is running
+wins; with none running, `default` comes back. A default of `standard`, `game`, `movie`
+or `music` makes that preset active as you have set it rather than copying a curve.
+Game curves go into the headset's ninth EQ slot, so your four presets are never
+overwritten. Synapse has game profiles of its own; with both running, they will fight.
+
 The panel **follows your Windows light or dark setting** by default. **Appearance** in
 settings overrides that — auto, dark, or light. If you use Windows high contrast, it wins
 over all three.
@@ -161,6 +185,8 @@ noise-cancellation: anc level 4
 > headsetctl noise --level 2        # keeps the current mode
 noise-cancellation: anc level 2
 > headsetctl noise --mode ambient   # ambient has no level; the ANC level is retained
+> headsetctl eq --library            # the captured vendor curves; never writes
+> headsetctl eq --preset apex        # writes it into slot 8 and makes it active
 > headsetctl eq --slot 2                         # make the movie preset active
 > headsetctl eq --slot 1 --bands 2,2,0,0,1,1,2,3,3,3   # game preset, new bands (dB)
 noise-cancellation: ambient (anc level 2)

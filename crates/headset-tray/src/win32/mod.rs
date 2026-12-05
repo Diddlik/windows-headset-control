@@ -44,10 +44,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, KillTimer,
     LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW,
     SetForegroundWindow, SetTimer, TrackPopupMenu, TranslateMessage, HICON, ICONINFO, IDC_ARROW,
-    MF_SEPARATOR, MF_STRING, MSG, TPM_BOTTOMALIGN, TPM_RIGHTALIGN, WINDOW_EX_STYLE, WM_ACTIVATE,
-    WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DPICHANGED, WM_HOTKEY,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSW,
-    WS_OVERLAPPED,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, MSG, TPM_BOTTOMALIGN, TPM_RIGHTALIGN,
+    WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
+    WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSW, WS_OVERLAPPED,
 };
 
 // Not part of any public API: these are the tray's own window plumbing, and
@@ -90,6 +90,8 @@ const ID_MUTE: usize = 2;
 const ID_REFRESH: usize = 3;
 const ID_STARTUP: usize = 4;
 const ID_SYNAPSE_WARNING: usize = 5;
+const ID_GAME_PROFILES: usize = 6;
+const ID_EDIT_PROFILES: usize = 7;
 const ID_SIDETONE_BASE: usize = 100;
 const ID_GAMECHAT_BASE: usize = 200;
 
@@ -103,6 +105,13 @@ const HOTKEYS: [(i32, u8); 2] = [(HOTKEY_MUTE, b'M'), (HOTKEY_NOISE, b'N')];
 
 /// Timer that debounces the output switch.
 const ID_OUTPUT_TIMER: usize = 1;
+
+/// Timer that looks at the running programs for game profiles.
+const ID_PROFILE_TIMER: usize = 2;
+
+/// How often. A game takes longer than this to get past its splash screen, and
+/// a snapshot of the process list is cheap.
+const PROFILE_POLL_MS: u32 = 2000;
 
 /// How long the link has to hold its new state before the sound is moved.
 ///
@@ -168,6 +177,8 @@ struct Ctx {
     icon_battery: Option<u8>,
     /// Whether the low-battery warning for the current discharge was shown.
     low_battery_warned: bool,
+    /// Game profiles: the file, and which profile was last sent.
+    profiles: crate::profiles::Watcher,
 }
 
 thread_local! {
@@ -391,8 +402,10 @@ pub fn run_ui_with<F: FnOnce(isize)>(
                 output_ids: Vec::new(),
                 icon_battery: None,
                 low_battery_warned: false,
+                profiles: crate::profiles::Watcher::default(),
             })
         });
+        let _ = SetTimer(hwnd, ID_PROFILE_TIMER, PROFILE_POLL_MS, None);
         if crate::settings::hotkeys() {
             with_ctx(|ctx| set_hotkeys(ctx, true));
         }
@@ -589,6 +602,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp.0 == ID_OUTPUT_TIMER && panel::tag(hwnd) != panel::TAG_PANEL => {
             let _ = KillTimer(hwnd, ID_OUTPUT_TIMER);
             with_ctx(reconcile_output);
+            LRESULT(0)
+        }
+        WM_TIMER if wp.0 == ID_PROFILE_TIMER && panel::tag(hwnd) != panel::TAG_PANEL => {
+            with_ctx(tick_profiles);
             LRESULT(0)
         }
         WM_LBUTTONDOWN if panel::tag(hwnd) == panel::TAG_PANEL => {
@@ -1334,6 +1351,11 @@ fn on_command(id: usize, ctx: &Ctx) {
         ID_REFRESH => {
             let _ = ctx.commands.send(Command::Refresh);
         }
+        ID_GAME_PROFILES => {
+            let now = crate::settings::game_profiles();
+            let _ = crate::settings::set_game_profiles(!now);
+        }
+        ID_EDIT_PROFILES => edit_profiles(ctx),
         ID_STARTUP => {
             // Point the Run entry at the installed copy when there is one, so
             // enabling startup from a freshly built binary still survives the
@@ -1402,6 +1424,29 @@ unsafe fn show_menu(hwnd: HWND, ctx: &Ctx) {
         MF_STRING,
         ID_REFRESH,
         PCWSTR(wide("Refresh").as_ptr()),
+    );
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+    let profiles_on = crate::settings::game_profiles();
+    let label = match ctx.profiles.applied().filter(|_| profiles_on) {
+        Some(p) => format!("Game profiles: {}", p.name),
+        None => "Game profiles".to_string(),
+    };
+    let check = if profiles_on {
+        MF_CHECKED
+    } else {
+        MF_UNCHECKED
+    };
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING | check,
+        ID_GAME_PROFILES,
+        PCWSTR(wide(&label).as_ptr()),
+    );
+    let _ = AppendMenuW(
+        menu,
+        MF_STRING,
+        ID_EDIT_PROFILES,
+        PCWSTR(wide("Edit game profiles...").as_ptr()),
     );
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, PCWSTR(wide("Exit").as_ptr()));
@@ -1487,6 +1532,105 @@ pub fn post_state(hwnd: isize) {
             LPARAM(0),
         );
     }
+}
+
+/// Switches the EQ to the profile the running programs call for.
+///
+/// The choice is `crate::profiles`'; this gathers the facts and sends the
+/// command. A headset that is not answering gets nothing, and is sent its
+/// profile again once it is: what was sent before it went away is gone with
+/// whatever the vendor software did meanwhile.
+fn tick_profiles(ctx: &mut Ctx) {
+    if !crate::settings::game_profiles() {
+        ctx.profiles.forget();
+        return;
+    }
+    let Some(path) = crate::profiles::default_path() else {
+        return;
+    };
+    if let Err(e) = crate::profiles::ensure_file(&path) {
+        tracing::warn!("cannot create {}: {e}", path.display());
+        return;
+    }
+    if ctx.profiles.reload(&path) {
+        if let Some(e) = ctx.profiles.error.clone() {
+            notify_balloon(ctx, "Game profiles not loaded", &e);
+        }
+    }
+    let up = ctx
+        .state
+        .lock()
+        .ok()
+        .is_some_and(|s| s.connected == Some(true));
+    if !up {
+        ctx.profiles.forget();
+        return;
+    }
+    let Some(want) = ctx.profiles.tick(&running_processes()) else {
+        return;
+    };
+    tracing::info!("game profile: {}", want.name);
+    let cmd = match want.target {
+        crate::profiles::Target::VendorSlot(slot) => Command::SelectEq(slot),
+        crate::profiles::Target::Curve { bands, preset_id } => {
+            Command::ApplyProfile { bands, preset_id }
+        }
+    };
+    if ctx.commands.send(cmd).is_err() {
+        ctx.profiles.forget();
+    }
+}
+
+/// Opens the profiles file in Notepad, writing the starting set first if there
+/// is none yet. Notepad rather than the `.json` association, which is as often
+/// a browser as an editor.
+fn edit_profiles(ctx: &Ctx) {
+    let Some(path) = crate::profiles::default_path() else {
+        return;
+    };
+    let opened = crate::profiles::ensure_file(&path).and_then(|()| {
+        std::process::Command::new("notepad.exe")
+            .arg(&path)
+            .spawn()
+            .map(drop)
+    });
+    if let Err(e) = opened {
+        notify_balloon(
+            ctx,
+            "Cannot open game profiles",
+            &format!("{}: {e}", path.display()),
+        );
+    }
+}
+
+/// Lower-cased executable names of every running process, for game profiles.
+pub fn running_processes() -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return names;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                names
+                    .insert(String::from_utf16_lossy(&entry.szExeFile[..len]).to_ascii_lowercase());
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    names
 }
 
 /// Whether a process with this executable name is running.

@@ -16,8 +16,9 @@ use headset_device::{
     resolve_control_device, ControlSession, DeviceError, HidBackend, WIRED_PRODUCT_ID,
 };
 use headset_protocol::{
-    encode_eq_writes, encode_noise_write, encode_read, encode_write, slot_is_active, EqTable,
-    NoiseControl, Param, ResultCode, EQ_SLOT, EQ_TABLE, READ_SLOTS, WRITE_SLOTS,
+    encode_eq_writes, encode_noise_write, encode_profile_writes, encode_read, encode_write,
+    slot_is_active, EqTable, NoiseControl, Param, ResultCode, EQ_SLOT, EQ_TABLE, READ_SLOTS,
+    TRAY_SLOT, WRITE_SLOTS,
 };
 
 use crate::state::HeadsetState;
@@ -67,6 +68,12 @@ pub enum Command {
     SelectEq(u8),
     /// Store these bands in their slot and make it active.
     SetEq(EqTable),
+    /// A game profile's curve: written into `headset_protocol::TRAY_SLOT` the
+    /// way the vendor UI writes its library presets, and made active.
+    ApplyProfile {
+        bands: [i8; 10],
+        preset_id: u16,
+    },
     Refresh,
     Shutdown,
 }
@@ -373,6 +380,15 @@ fn apply(
             }
         }
         Command::SetEq(table) => write_eq(s, table, state),
+        Command::ApplyProfile { bands, preset_id } => {
+            let writes = encode_profile_writes(TRAY_SLOT, bands, preset_id)
+                .map_err(|e| DeviceError::ProtocolMismatch(e.to_string()))?;
+            for (param, req) in writes {
+                let ack = s.exchange(&req, param, true)?;
+                reject_unless_ok(&ack)?;
+            }
+            read_eq(s, state)
+        }
         Command::SetNoise(want) => {
             // No preamble was ever observed for this parameter, unlike
             // sidetone's 0x18. The vendor software's read before the write is
@@ -556,6 +572,37 @@ mod tests {
         let _ = apply(&mut s, Command::SetEq(table), &mut state);
         let params: Vec<u8> = b.writes().iter().map(|w| w[10]).collect();
         assert_eq!(params, vec![0x60, 0xE1, 0x95, 0xE0, 0xE1, 0xEB, 0x60]);
+    }
+
+    #[test]
+    fn a_profile_goes_to_the_tray_slot_without_a_read_first() {
+        let mut b = FakeHidBackend::from_fixture_str(FIXTURE).unwrap();
+        let info = resolve_control_device(&b).unwrap();
+        for r in [
+            response(0x61, true, &[0x00]),
+            response(EQ_TABLE, true, &[0x00]),
+            response(EQ_SLOT, true, &[0x00]),
+            response(0x61, true, &[0x00]),
+            response(0x6B, true, &[0x00]),
+        ] {
+            b.push_read(&info.id, r);
+        }
+        let mut s = ControlSession::open(&b).unwrap();
+        let mut state = HeadsetState::default();
+        let cmd = Command::ApplyProfile {
+            bands: [1, 1, 2, 2, 2, -1, -1, 2, 2, 2],
+            preset_id: 0x011D,
+        };
+        let _ = apply(&mut s, cmd, &mut state);
+        let w = b.writes();
+        let params: Vec<u8> = w.iter().take(5).map(|w| w[10]).collect();
+        assert_eq!(params, vec![0xE1, 0x95, 0xE0, 0xE1, 0xEB]);
+        // 0x60 as the vendor UI wrote it for Battlefield 6, moved to slot 8.
+        assert_eq!(
+            &w[2][13..19],
+            &[TRAY_SLOT, TRAY_SLOT, 0x01, 0x01, 0x1D, 0x01]
+        );
+        assert_eq!(w[1][13], TRAY_SLOT);
     }
 
     #[test]

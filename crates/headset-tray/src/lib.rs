@@ -11,6 +11,7 @@
 #![cfg_attr(not(windows), forbid(unsafe_code))]
 
 pub mod output;
+pub mod profiles;
 pub mod state;
 pub mod ui;
 pub mod worker;

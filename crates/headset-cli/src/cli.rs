@@ -117,8 +117,18 @@ pub struct NoiseArgs {
 
 /// With `--slot` alone the preset is made active with the bands it holds;
 /// `--bands` replaces them as well. Bands are read from the device when omitted.
+/// `--preset` writes a curve from the vendor EQ library into slot 8 instead,
+/// which is where the tray's game profiles go.
 #[derive(Args, Debug)]
 pub struct EqArgs {
+    /// List the EQ library presets whose bytes were captured. Never writes.
+    #[arg(long, conflicts_with_all = ["slot", "preset"])]
+    pub library: bool,
+
+    /// Library preset to write into slot 8 and make active: apex, cs2, cod, ...
+    #[arg(long, conflicts_with = "slot")]
+    pub preset: Option<String>,
+
     /// Preset to make active: 0 standard, 1 game, 2 movie, 3 music.
     #[arg(long, value_parser = parse_value)]
     pub slot: Option<u8>,

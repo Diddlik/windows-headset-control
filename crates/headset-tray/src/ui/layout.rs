@@ -1254,11 +1254,17 @@ fn eq_body(
 
     let writable = eq.is_some_and(|t| WRITE_SLOTS.contains(&t.slot));
     if let Some(t) = eq.filter(|_| !writable) {
-        let msg = format!(
-            "Slot {} is active. It was set in Synapse. This app can show it but not \
-             change it. Pick a preset above to edit bands.",
-            t.slot
-        );
+        let msg = if t.slot == headset_protocol::TRAY_SLOT {
+            "A game profile is active. Game profiles in the tray menu switch it as \
+             games start and stop. Pick a preset above to edit bands."
+                .to_string()
+        } else {
+            format!(
+                "Slot {} is active. It was set in Synapse. This app can show it but not \
+                 change it. Pick a preset above to edit bands.",
+                t.slot
+            )
+        };
         let th = text_h(&msg, FS_SMALL, CONTENT_W - 24.0);
         let r = Rect::new(PAD, *y, CONTENT_W, th + 20.0);
         b.rrect(r, 10.0, None, Some(c.line));

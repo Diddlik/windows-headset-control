@@ -8,10 +8,11 @@ use std::time::Duration;
 use anyhow::{bail, Result};
 use headset_device::{ControlSession, HidBackend};
 use headset_protocol::{
-    encode_eq_writes, encode_noise_write, encode_read, encode_write, slot_is_active,
-    write_payload_len, EqTable, NoiseControl, NoiseMode, Param, ParamFrame, ResultCode,
-    ANC_LEVEL_RANGE, BANDS_HZ, BAND_DB_RANGE, EQ_SLOT, EQ_TABLE, INDEXED_READS, NOISE_PARAM,
-    READ_ALLOWLIST, READ_SLOTS, WRITE_ALLOWLIST, WRITE_SLOTS,
+    encode_eq_writes, encode_noise_write, encode_profile_writes, encode_read, encode_write,
+    library_preset, slot_is_active, write_payload_len, EqTable, NoiseControl, NoiseMode, Param,
+    ParamFrame, ResultCode, ANC_LEVEL_RANGE, BANDS_HZ, BAND_DB_RANGE, EQ_SLOT, EQ_TABLE,
+    INDEXED_READS, LIBRARY, NOISE_PARAM, READ_ALLOWLIST, READ_SLOTS, TRAY_SLOT, WRITE_ALLOWLIST,
+    WRITE_SLOTS,
 };
 use serde_json::json;
 
@@ -358,6 +359,12 @@ fn read_eq_slot(session: &mut ControlSession, slot: u8) -> Result<(EqSlot, Vec<u
 /// A write is the five-frame sequence the vendor software sent for every preset
 /// switch and band change; see `headset_protocol::eq`.
 pub fn run_eq(backend: &dyn HidBackend, args: &EqArgs, as_json: bool) -> Result<String> {
+    if args.library {
+        return Ok(render_library(as_json));
+    }
+    if let Some(name) = &args.preset {
+        return run_eq_preset(backend, name, as_json);
+    }
     if let Some(slot) = args.slot {
         if !WRITE_SLOTS.contains(&slot) {
             bail!(
@@ -408,6 +415,51 @@ pub fn run_eq(backend: &dyn HidBackend, args: &EqArgs, as_json: bool) -> Result<
 
     let (now, _) = read_eq_slot(&mut session, slot)?;
     Ok(render_eq(&[now], Some(desired), as_json))
+}
+
+/// Writes a library curve into slot 8, the five frames the vendor UI sent for
+/// its own library slots; see `headset_protocol::encode_profile_writes`.
+fn run_eq_preset(backend: &dyn HidBackend, name: &str, as_json: bool) -> Result<String> {
+    let Some(preset) = library_preset(name) else {
+        let known: Vec<_> = LIBRARY.iter().map(|p| p.key).collect();
+        bail!(
+            "unknown preset `{name}`; known presets are: {}",
+            known.join(", ")
+        );
+    };
+    let mut session = ControlSession::open(backend)?;
+    for (param, frame) in encode_profile_writes(TRAY_SLOT, preset.bands, preset.id)? {
+        let ack = session.exchange(&frame, param, true)?;
+        check_result(&ack, "eq")?;
+    }
+    let (now, _) = read_eq_slot(&mut session, TRAY_SLOT)?;
+    let desired = EqTable {
+        slot: TRAY_SLOT,
+        bands: preset.bands,
+    };
+    Ok(render_eq(&[now], Some(desired), as_json))
+}
+
+fn render_library(as_json: bool) -> String {
+    if as_json {
+        let items: Vec<_> = LIBRARY
+            .iter()
+            .map(|p| json!({ "key": p.key, "name": p.name, "id": p.id, "bands_db": p.bands }))
+            .collect();
+        return serde_json::to_string_pretty(&json!({
+            "schema_version": SCHEMA_VERSION,
+            "parameter": "eq-library",
+            "bands_hz": BANDS_HZ,
+            "presets": items,
+        }))
+        .expect("serialization cannot fail");
+    }
+    let mut out = String::from("eq library (Hz):  31 63 125 250 500 1k 2k 4k 8k 16k\n");
+    for p in LIBRARY {
+        let bands = p.bands.map(|b| format!("{b:+}")).join(" ");
+        out.push_str(&format!("{:<13} {bands}  ({})\n", p.key, p.name));
+    }
+    out
 }
 
 fn render_eq(slots: &[EqSlot], requested: Option<EqTable>, as_json: bool) -> String {

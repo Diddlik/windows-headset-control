@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-06
+
+### Added
+
+- Mic level slider in the panel and the window, 0 to 100. It moves the Windows recording
+  level of the default microphone, which is what the vendor software's mic volume does.
+  The control pipe takes `{"command":"micLevel","value":80}` and reports `micLevel`.
+
 ## [0.4.0] - 2026-12-05
 
 ### Added

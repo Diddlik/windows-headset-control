@@ -33,6 +33,8 @@ pub enum Action {
     State,
     /// Toggles the Windows microphone mute.
     MicMute,
+    /// Sets the Windows microphone level, 0 to 100.
+    MicLevel(Change),
     /// `None` steps off, ANC, ambient.
     Noise(Option<NoiseMode>),
     GameChat(Change),
@@ -56,6 +58,7 @@ pub fn parse(line: &str) -> Result<Action, String> {
     Ok(match req["command"].as_str().unwrap_or_default() {
         "state" => Action::State,
         "micMute" => Action::MicMute,
+        "micLevel" => Action::MicLevel(change(&req)?),
         "noise" => Action::Noise(match req["mode"].as_str() {
             None => None,
             Some("off") => Some(NoiseMode::Off),
@@ -105,6 +108,7 @@ pub fn reply(s: &HeadsetState, error: Option<&str>) -> String {
         "charging": s.charging,
         "micMuted": s.mic_mute_os,
         "micSwitchMuted": s.mic_mute_hardware,
+        "micLevel": level(s.mic_level, Some(100), SliderParam::MicLevel),
         "noise": noise,
         "gameChat": level(s.game_chat, s.caps.game_chat.map(|l| l.max), SliderParam::GameChat),
         "sidetone": level(s.sidetone, s.caps.sidetone.map(|l| l.max), SliderParam::Sidetone),

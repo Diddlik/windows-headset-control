@@ -71,7 +71,10 @@ it toggles the Windows side, since no software can move a physical switch.
 
 **Sidetone** (0–15) is how much of your own voice you hear. **Game/chat balance** (0–20)
 mixes the two audio channels the headset presents. The button switches which one the slider
-drives; drag it and let go, and the change is sent once.
+drives; drag it and let go, and the change is sent once. **Mic level** (0–100) is the
+Windows recording level of the default microphone, the same control Synapse's mic volume
+moves. Mic enhancements such as noise reduction or voice clarity run inside Synapse on the
+PC, not in the headset, so this app has none.
 
 **Noise control** is off, ANC, or ambient.
 

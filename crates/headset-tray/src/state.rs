@@ -73,6 +73,8 @@ pub struct HeadsetState {
     pub device: Snapshot,
     /// The Windows capture endpoint's mute, which is a separate state.
     pub mic_mute_os: Option<bool>,
+    /// The Windows capture endpoint's level, 0 to 100.
+    pub mic_level: Option<u8>,
     /// Whether to warn that the vendor software is running and may contend
     /// for settings. Detection **and** the user's preference combined.
     pub warn_vendor_software: bool,

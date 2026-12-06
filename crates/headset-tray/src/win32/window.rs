@@ -225,6 +225,7 @@ fn wire(w: &MainWindow, owner: isize) {
     w.on_toggle_mic(move || post(owner, ID_MUTE));
     w.on_set_mix(move |v| post(owner, at(ID_GAMECHAT_BASE, v, GAMECHAT_MAX)));
     w.on_set_side(move |v| post(owner, at(ID_SIDETONE_BASE, v, SIDETONE_MAX)));
+    w.on_set_mic_level(move |v| post(owner, at(ID_MIC_LEVEL_BASE, v, 100)));
     w.on_set_noise(move |i| post(owner, at(ID_NOISE_BASE, i, 2)));
     w.on_set_anc(move |l| post(owner, at(ID_ANC_BASE, l, 4).max(ID_ANC_BASE + 1)));
     w.on_set_eq_preset(move |i| post(owner, at(ID_EQ_PRESET_BASE, i, 3)));
@@ -390,6 +391,10 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     w.set_live(live);
     w.set_mix_value(int(s.game_chat));
     w.set_side_value(int(s.sidetone));
+    w.set_mic_level_value(int(s.mic_level));
+    w.set_mic_level_text(
+        layout::format_value(SliderParam::MicLevel, s.mic_level.filter(|_| live)).into(),
+    );
     let noise = s.noise.filter(|_| live);
     let mode = layout::active_noise_segment(noise);
     w.set_noise_mode(mode.map_or(-1, |m| m as i32));
@@ -432,6 +437,7 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     let caps = &s.caps;
     w.set_has_mix(caps.game_chat.is_some());
     w.set_has_side(caps.sidetone.is_some());
+    w.set_has_mic_level(s.mic_level.is_some());
     w.set_has_noise(caps.noise.is_some());
     w.set_has_eq(caps.eq.is_some());
     let side_text = if s.sidetone_sent && s.sidetone.is_some() {
@@ -460,6 +466,13 @@ fn apply(w: &MainWindow, s: &HeadsetState) {
     }
     if caps.sidetone.is_some() {
         row("Sidetone", side_text, 1);
+    }
+    if s.mic_level.is_some() {
+        row(
+            "Mic level",
+            layout::format_value(SliderParam::MicLevel, s.mic_level.filter(|_| live)),
+            1,
+        );
     }
     if caps.noise.is_some() {
         row(

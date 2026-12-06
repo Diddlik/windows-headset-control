@@ -176,6 +176,8 @@ pub enum View {
 pub enum SliderParam {
     Sidetone,
     GameChat,
+    /// The Windows mic level, not a headset setting.
+    MicLevel,
 }
 
 impl SliderParam {
@@ -184,6 +186,7 @@ impl SliderParam {
         match self {
             SliderParam::Sidetone => 15,
             SliderParam::GameChat => 20,
+            SliderParam::MicLevel => 100,
         }
     }
     fn end_labels(self) -> [&'static str; 3] {
@@ -192,12 +195,14 @@ impl SliderParam {
             // Low values are game, high values are chat: verified by listening,
             // not by the captures, which never established the direction.
             SliderParam::GameChat => ["GAME", "BALANCED", "CHAT"],
+            SliderParam::MicLevel => ["0", "", "100"],
         }
     }
     fn device_value(self, s: &HeadsetState) -> Option<u8> {
         match self {
             SliderParam::Sidetone => s.sidetone,
             SliderParam::GameChat => s.game_chat,
+            SliderParam::MicLevel => s.mic_level,
         }
     }
 }
@@ -219,6 +224,7 @@ pub fn with_sliders(
         match param {
             SliderParam::Sidetone => state.sidetone = Some(v),
             SliderParam::GameChat => state.game_chat = Some(v),
+            SliderParam::MicLevel => state.mic_level = Some(v),
         }
     }
     state
@@ -242,6 +248,7 @@ pub fn format_value(param: SliderParam, value: Option<u8>) -> String {
             std::cmp::Ordering::Greater => format!("Chat +{}", v - 10),
             std::cmp::Ordering::Less => format!("Game +{}", 10 - v),
         },
+        SliderParam::MicLevel => format!("{v}%"),
     }
 }
 
@@ -800,7 +807,8 @@ fn main_body(
     b.dim = !live;
     // What the headset lacks is left out, not drawn greyed: greyed means
     // "not readable right now".
-    if state.caps.sidetone.is_some() || state.caps.game_chat.is_some() {
+    if state.caps.sidetone.is_some() || state.caps.game_chat.is_some() || state.mic_level.is_some()
+    {
         sound_card(b, state, live, y, tracks);
     }
     if state.caps.noise.is_some() {
@@ -929,7 +937,7 @@ fn status_tiles(b: &mut Builder, state: &HeadsetState, live: bool, y: &mut f32) 
     *y = bat.bottom() + GAP;
 }
 
-/// Game/Chat mix and sidetone, each with its own slider.
+/// Game/Chat mix, sidetone and the Windows mic level, each with its own slider.
 fn sound_card(
     b: &mut Builder,
     state: &HeadsetState,
@@ -949,6 +957,9 @@ fn sound_card(
             "· hear your own voice"
         };
         sliders.push((SliderParam::Sidetone, "Sidetone", Some(hint)));
+    }
+    if state.mic_level.is_some() {
+        sliders.push((SliderParam::MicLevel, "Mic level", None));
     }
     let card = Rect::new(PAD, *y, CONTENT_W, 38.0 + 76.0 * sliders.len() as f32);
     b.card(card);
@@ -2259,8 +2270,21 @@ mod tests {
                 ..Default::default()
             },
             mic_mute_os: Some(false),
+            mic_level: None,
             warn_vendor_software: true,
         }
+    }
+
+    #[test]
+    fn mic_level_slider_appears_only_when_windows_reports_a_level() {
+        let p = build(&connected(), View::Main);
+        assert!(p.track(SliderParam::MicLevel).is_none());
+        let mut s = connected();
+        s.mic_level = Some(42);
+        let p = build(&s, View::Main);
+        let g = p.track(SliderParam::MicLevel).expect("mic level track");
+        assert_eq!(g.value_at(g.x1), 100);
+        assert_eq!(format_value(SliderParam::MicLevel, Some(42)), "42%");
     }
 
     fn targets(p: &Panel) -> Vec<HitTarget> {

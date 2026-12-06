@@ -662,6 +662,8 @@ export component MainWindow inherits Window {
     in property <bool> live;
     // -1 while not read.
     in property <int> mix-value: -1;
+    in property <int> mic-level-value: -1;
+    in property <string> mic-level-text;
     in property <int> side-value: -1;
     // 0 off, 1 ANC, 2 ambient; -1 while not read or not recognised.
     in property <int> noise-mode: -1;
@@ -670,6 +672,7 @@ export component MainWindow inherits Window {
     callback refresh();
     callback toggle-mic();
     callback set-mix(int);
+    callback set-mic-level(int);
     callback set-side(int);
     callback set-noise(int);
     callback set-anc(int);
@@ -711,6 +714,7 @@ export component MainWindow inherits Window {
     in property <bool> wheel-available;
     // What the headset has. What it lacks is left out, not greyed.
     in property <bool> has-mix: true;
+    in property <bool> has-mic-level: false;
     in property <bool> has-side: true;
     in property <bool> has-noise: true;
     in property <bool> has-eq: true;
@@ -1053,7 +1057,7 @@ export component MainWindow inherits Window {
                 VerticalLayout {
                     spacing: 16px;
 
-                    if root.has-mix || root.has-side: Card {
+                    if root.has-mix || root.has-side || root.has-mic-level: Card {
                         VerticalLayout {
                             padding: 16px;
                             spacing: 18px;
@@ -1080,6 +1084,18 @@ export component MainWindow inherits Window {
                                 ends: ["OFF", "MAX"];
                                 committed(v) => {
                                     root.set-side(v);
+                                }
+                            }
+                            if root.has-mic-level: SliderRow {
+                                title: "Mic level";
+                                hint: "the Windows recording level";
+                                value-text: root.mic-level-text;
+                                value: root.mic-level-value;
+                                maximum: 100;
+                                enabled: root.live;
+                                ends: ["0", "100"];
+                                committed(v) => {
+                                    root.set-mic-level(v);
                                 }
                             }
                         }

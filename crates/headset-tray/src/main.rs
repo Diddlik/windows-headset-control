@@ -260,6 +260,7 @@ fn run_render_panel() {
             ..preview(headset_device::V3_PRO_PC_DONGLE)
         },
         mic_mute_os: Some(false),
+        mic_level: Some(80),
         warn_vendor_software: true,
     };
 
@@ -323,6 +324,7 @@ fn run_render_panel() {
             ..Default::default()
         },
         mic_mute_os: Some(false),
+        mic_level: Some(80),
         warn_vendor_software: false,
     };
     cases.push(("v2-pro", v2_state.clone(), View::Main));
@@ -591,10 +593,9 @@ fn run_tray() {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    if let Ok(m) = win32::get_mic_mute() {
-        if let Ok(mut guard) = state.lock() {
-            guard.mic_mute_os = Some(m);
-        }
+    if let Ok(mut guard) = state.lock() {
+        guard.mic_mute_os = win32::get_mic_mute().ok();
+        guard.mic_level = win32::get_mic_level().ok();
     }
 
     if let Err(e) = win32::run_ui_with(tx.clone(), state, |h| {

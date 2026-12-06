@@ -164,7 +164,7 @@ playback devices found`.
 ## What the headset can do that the app does not show yet
 
 Synapse also offers these. They are not built because their commands have not been
-captured yet, but a design may leave room for them: mic level (0 to 100), mic EQ (10
+captured yet, but a design may leave room for them: mic EQ (10
 bands), mic enhancements (normalisation, voice clarity, noise reduction, voice gate),
 low latency mode, auto power-off timer (15/30/45/60 min), dongle LED mode, call mix for
 Bluetooth plus 2.4 GHz, and audio prompts.
@@ -172,7 +172,8 @@ Bluetooth plus 2.4 GHz, and audio prompts.
 ## What not to add
 
 - Volume and the software mic mute belong to Windows. The app only toggles the Windows
-  mic mute through the pill.
+  mic mute through the pill and sets the Windows mic level through the Sound card, the
+  same control the vendor software's mic volume moves.
 - THX Spatial Audio, bass boost and similar effects run on the PC inside Synapse. The
   headset has nothing to send for them.
 

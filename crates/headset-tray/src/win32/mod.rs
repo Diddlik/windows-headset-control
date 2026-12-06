@@ -148,6 +148,8 @@ const TOGGLES: [HitTarget; 7] = [
 
 const SIDETONE_MAX: u8 = 15;
 const GAMECHAT_MAX: u8 = 20;
+/// Windows mic level, plus the level (0 to 100).
+const ID_MIC_LEVEL_BASE: usize = 1200;
 
 /// Global hotkeys: id, the letter each sits on with Ctrl+Alt, and what it
 /// does. Letters whose AltGr combination types a character on common layouts
@@ -685,6 +687,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     ctx.pending_noise = None;
                     ctx.pending_eq = None;
                     ctx.pending_slider = None;
+                    read_os_mic(ctx);
                     // Not while the panel is open: what changed is in front of
                     // the user already.
                     if let Some(now) = ctx.state.lock().ok().map(|s| s.device.clone()) {
@@ -1049,6 +1052,13 @@ fn set_hotkeys(ctx: &Ctx, on: bool) {
     }
 }
 
+/// Re-reads the Windows mic level, which other programs may have moved.
+fn read_os_mic(ctx: &Ctx) {
+    if let (Ok(level), Ok(mut s)) = (get_mic_level(), ctx.state.lock()) {
+        s.mic_level = Some(level);
+    }
+}
+
 /// Toggles the Windows side of the microphone mute. The headset's own switch
 /// is hardware and cannot be moved from here.
 fn toggle_os_mute(ctx: &mut Ctx) {
@@ -1069,7 +1079,11 @@ fn toggle_os_mute(ctx: &mut Ctx) {
 fn run_control(ctx: &mut Ctx, action: crate::control::Action) -> Result<(), &'static str> {
     use crate::control::{Action, Change};
     let s = shown_state(ctx);
-    if !matches!(action, Action::State | Action::MicMute) && s.connected != Some(true) {
+    if !matches!(
+        action,
+        Action::State | Action::MicMute | Action::MicLevel(_)
+    ) && s.connected != Some(true)
+    {
         return Err("the headset is not connected");
     }
     // A relative change needs the current value; an absolute one does not,
@@ -1082,6 +1096,10 @@ fn run_control(ctx: &mut Ctx, action: crate::control::Action) -> Result<(), &'st
     match action {
         Action::State => {}
         Action::MicMute => toggle_os_mute(ctx),
+        Action::MicLevel(c) => {
+            let v = slider(s.mic_level, Some(100), c).ok_or("the mic level cannot be read")?;
+            send_slider(ctx, SliderParam::MicLevel, v);
+        }
         Action::Noise(_) if s.noise.is_none() => return Err("no noise control"),
         Action::Noise(None) => cycle_noise(ctx),
         Action::Noise(Some(mode)) => set_noise_mode(ctx, mode),
@@ -1397,16 +1415,7 @@ fn on_panel_release(ctx: &mut Ctx) {
     let Some((param, v)) = ctx.drag.take() else {
         return;
     };
-    let cmd = match param {
-        SliderParam::Sidetone => Command::SetSidetone(v),
-        SliderParam::GameChat => Command::SetGameChat(v),
-    };
-    let _ = ctx.commands.send(cmd);
-    // The drag is over, but the device has not answered yet. Keep drawing the
-    // released value until it does; the read-back that follows every write
-    // replaces it with whatever the device actually holds.
-    ctx.pending_slider = Some((param, v));
-    redraw_panel(ctx);
+    send_slider(ctx, param, v);
 }
 
 fn on_command(id: usize, ctx: &mut Ctx) {
@@ -1494,6 +1503,9 @@ fn on_command(id: usize, ctx: &mut Ctx) {
         i if (ID_GAMECHAT_BASE..=ID_GAMECHAT_BASE + GAMECHAT_MAX as usize).contains(&i) => {
             send_slider(ctx, SliderParam::GameChat, (i - ID_GAMECHAT_BASE) as u8);
         }
+        i if (ID_MIC_LEVEL_BASE..=ID_MIC_LEVEL_BASE + 100).contains(&i) => {
+            send_slider(ctx, SliderParam::MicLevel, (i - ID_MIC_LEVEL_BASE) as u8);
+        }
         i if (ID_NOISE_BASE..ID_NOISE_BASE + 3).contains(&i) => {
             let mode = [NoiseMode::Off, NoiseMode::Anc, NoiseMode::Ambient][i - ID_NOISE_BASE];
             set_noise_mode(ctx, mode);
@@ -1579,8 +1591,21 @@ fn send_slider(ctx: &mut Ctx, param: SliderParam, v: u8) {
     let cmd = match param {
         SliderParam::Sidetone => Command::SetSidetone(v),
         SliderParam::GameChat => Command::SetGameChat(v),
+        // Windows answers at once, so there is nothing to wait for.
+        SliderParam::MicLevel => {
+            if set_mic_level(v).is_ok() {
+                if let Ok(mut s) = ctx.state.lock() {
+                    s.mic_level = Some(v.min(100));
+                }
+            }
+            refresh_views(ctx);
+            return;
+        }
     };
     let _ = ctx.commands.send(cmd);
+    // The device has not answered yet. Keep drawing the sent value until it
+    // does; the read-back that follows every write replaces it with whatever
+    // the device actually holds.
     ctx.pending_slider = Some((param, v));
     refresh_views(ctx);
 }
@@ -1792,6 +1817,21 @@ pub fn get_mic_mute() -> windows::core::Result<bool> {
 pub fn set_mic_mute(muted: bool) -> windows::core::Result<()> {
     unsafe {
         endpoint_volume()?.SetMute(BOOL::from(muted), std::ptr::null::<GUID>())?;
+        Ok(())
+    }
+}
+
+/// Reads the default capture endpoint's level, 0 to 100, as the Windows sound
+/// settings show it. This is what Synapse's mic volume moves: a USB Audio Class
+/// volume request, not a vendor command.
+pub fn get_mic_level() -> windows::core::Result<u8> {
+    unsafe { Ok((endpoint_volume()?.GetMasterVolumeLevelScalar()? * 100.0).round() as u8) }
+}
+
+pub fn set_mic_level(level: u8) -> windows::core::Result<()> {
+    unsafe {
+        endpoint_volume()?
+            .SetMasterVolumeLevelScalar(f32::from(level.min(100)) / 100.0, std::ptr::null())?;
         Ok(())
     }
 }
